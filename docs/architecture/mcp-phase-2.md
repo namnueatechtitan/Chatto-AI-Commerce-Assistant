@@ -1,109 +1,59 @@
-# MCP-Based Phase 2 Architecture
+# P1 local AI boundary
 
-Chatto Phase 2 uses MCP as the AI orchestration boundary while keeping the MVP scope unchanged. The API, web app, database schema, and AI service still focus on onboarding, LINE message intake, knowledge scaffolding, conversation storage, mock AI replies, and human handover preparation.
+The rebuild currently implements P1 contracts and unavailable ingress. The Backend remains the sole tenant/data/authorization/decision/send authority. P1 has no QA engine, model transport, execution persistence, resource admission or operational MCP SDK endpoint.
 
-## Scope Rules
+## Current flow
 
-- MCP resources and tools are Phase 2 only.
-- Real OpenAI calls remain deferred until Phase 2.3 activation work.
-- Phase 2.4 RAG is active; commerce execution remains outside the retrieval layer.
-- Payment, order, subscription, and inventory behavior remain out of scope.
+    private service request
+      -> existing P service token and production distinct-token policy
+      -> exact Origin allowlist if present
+      -> bounded JSON parser (5MiB)
+      -> shared strict chatto.local.v1 merchant/general union
+      -> required private header formats and body equality
+      -> validated DEPENDENCY_UNAVAILABLE503
 
-## API to AI Service
+/mcp/chat, /ai/chat and /mock-reply share this validator. Missing/unsupported schema fails400; unknown nested security fields are rejected. No inline downgrade, generated reply, confidence, source receipt or successful handover is manufactured. Metadata/tool/resource/debug/MCP routes authenticate and remain unavailable. /health is process liveness only with ready=false. Private readiness remains unavailable.
 
-The existing API `AiIntegrationService` calls the AI service through:
+The API producer is still legacy and intentionally cannot submit accepted v1 work until P3/P7. Its compile-compatible interfaces are explicitly Legacy*; strict request/response types derive from @chatto/shared/ai-contract. No security fields are made optional to accommodate old producers.
 
-```txt
-POST /mcp/chat
-```
+## Model and configuration boundary
 
-`POST /ai/chat` remains available in the AI service as a compatibility route and delegates to the same MCP-backed flow.
+Generation and embedding facades never instantiate a transport. Every execution method throws AiExecutionUnavailableError, even with Ollama configured. Configuration accepts disabled/ollama only, rejects active obsolete cloud settings and rejects arbitrary model URLs. Allowed local URL hosts are loopback, host.docker.internal and ollama, on HTTP11434 with no credentials/path/query/fragment.
 
-For Phase 2.3, the API enriches each AI request with database context before calling the MCP endpoint:
+Future selected model identities remain qwen3.5:9b and bge-m3/1024. P1 does not probe them, download weights, re-embed data or claim readiness. Only pure M normalizeVector is reused; BGE cache/inflight/batch3 and the full retrieval/QA pipeline integrate in P5. P0 Compose profile/exit/LINE guards remain intact.
 
-- merchant AI settings
-- active products and variants
-- active knowledge base documents
-- active vector document rows
-- the latest 12 messages from the same merchant-scoped conversation
+## Strict contracts
 
-The AI service treats those payloads as MCP resources and drafts the reply from relevant DB-backed chunks. Live product and knowledge exports are deterministically chunked. An unchanged chunk reuses its stored embedding by stable chunk ID and content hash; edited source data receives a fresh embedding. Retrieval enforces the request merchant ID and limits policy/product context according to the detected intent.
+The [P1 wire amendment](../api-contract/phase-2-draft.md) defines exact shapes/bounds/nullability, new decisions, cross-field invariants and compatibility.
 
-```txt
-LINE/web message
-  -> API stores inbound message and exports merchant-scoped DB context
-  -> AI /mcp/chat
-     -> classify intent + build context
-     -> chunk live product/knowledge records
-     -> reuse or create document embeddings
-     -> create query embedding
-     -> hybrid retrieve top-k grounded chunks
-     -> Gemini reply (deterministic fallback on provider failure)
-     -> guardrail/handover metadata
-  -> API stores reply and sends it through the active channel
+- CB01: closed semantic operations, descriptors, UTF8 question spans, entity states, required facts, requested scope and Backend-issued plan binding. Query/receipt/result digests and references must agree. No model descriptor grants access.
+- CB02: independent authorization/decision/resource/delivery state; fenced runtime owner/epoch; bounded operation registration, uncertain/terminal observations and proof references; per-kind concurrency and shared-build ownership. Caller zero counts/HTTP completion never authorize release. Durable ledger and CAS checks remain P3.
+- CB03: merchant_qa/general_knowledge strict union. General model projection contains only question and finite language/tone/length/emoji preferences. No merchant context/history/rules/names/IDs/credentials/permissions enter that projection. General has only checkpoint/general.generate permission, empty merchant claims/sources and acceptance-gate confidence.
 
-Document embeddings -> authenticated internal sync endpoint -> Postgres VectorDocument
-```
+Runtime schemas are the single implementation authority; wrappers re-export them. Shared ESM and CommonJS/declarations are built explicitly. No app-to-app dist import or SDK/model/Prisma dependency enters shared or Web.
 
-## Phase 2.4 RAG Strategy
+## Preserved protocol, pending integration
 
-- **Chunking:** semantic sentence/paragraph boundaries, 1,200-character target, and a 160-character boundary overlap. Oversized sentences are split at whitespace. Chunk IDs and SHA-256 content hashes are deterministic.
-- **Embeddings:** `gemini-embedding-2`, `RETRIEVAL_DOCUMENT` for chunks, `RETRIEVAL_QUERY` for user messages, and 768 normalized dimensions by default.
-- **Persistence:** embeddings and chunk metadata are stored in the existing `VectorDocument` JSON columns. This avoids a schema migration in Phase 2; pgvector can replace the in-process cosine scan when scale requires it.
-- **Retrieval:** cosine similarity (65%), Unicode-aware lexical similarity (25%), and intent/source compatibility (10%). If embedding generation is unavailable, retrieval falls back to lexical and intent scoring.
-- **Grounding gates:** only active rows for the current merchant are eligible. Greeting and language-preference intents retrieve no store documents.
+Pinned M source 604ffb6035f84efd9e74d935d5fab5b7f639c054 retains all original capabilities:
 
-## LINE Reply Flow
+- chatto.classify_intent
+- chatto.build_context
+- chatto.retrieve_knowledge
+- chatto.load_customer_memory
+- chatto.evaluate_guardrails
+- chatto.draft_mock_reply
+- chatto.evaluate_reply
+- chatto.create_embedding
+- chatto.calculate_confidence
+- chatto.validate_output
 
-```txt
-Customer
--> LINE OA
--> Chatto Backend /webhooks/line
--> AiIntegrationService
--> AI Service /mcp/chat
--> LINE Reply API
--> messages table stores the AI reply
-```
+Static resources: chatto://ai/guardrails/default and chatto://handover/policy/default.
+Templates: chatto://merchants/{merchant_id}, chatto://merchants/{merchant_id}/knowledge-base and chatto://merchants/{merchant_id}/vector-documents.
 
-`LINE_CHANNEL_ACCESS_TOKEN` must be a real LINE Messaging API channel access token for the reply to be delivered. If the token is missing or still set to the Phase 2 placeholder value, the AI message is still generated and persisted with delivery metadata showing that LINE delivery was skipped.
+These are preserved source capabilities, not claimed operational P1 endpoints. P6 must integrate the official SDK through the Backend session/member gateway, consumer inventory and approved principal mechanism. Deterministic mock/confidence tools stay distinct from the future primary Backend QA acceptance gate.
 
-## AI Service MCP Endpoints
+M chunk1200/overlap160, Thai ICU, dense cosine, BM25(1.2,.75), RRF60, existing hybrid/rerank and RAM index remain unchanged in pinned source. P utility modules and original mixed tests/gold are unchanged; no database vectors are deleted.
 
-- `GET /mcp/manifest`
-- `GET /mcp/resources`
-- `POST /mcp/resources/read`
-- `GET /mcp/tools`
-- `POST /mcp/tools/:toolName/call`
-- `POST /mcp/chat`
-- `POST /mcp`
+## Verification limits
 
-The JSON-RPC `POST /mcp` endpoint supports `initialize`, `resources/list`, `resources/read`, `tools/list`, and `tools/call`. The chat pipeline invokes the same MCP tool dispatcher used by direct tool calls. Resource reads are scoped to the request context supplied by the API.
-
-## Development LLM Provider
-
-The AI service supports a provider switch so Phase 2.3 can test Gemini now and keep room for OpenAI later.
-
-```env
-AI_LLM_PROVIDER=gemini
-GEMINI_API_KEY=<your Google AI Studio API key>
-GEMINI_MODEL=gemini-3.1-flash-lite
-GEMINI_API_BASE_URL=https://generativelanguage.googleapis.com/v1/interactions
-GEMINI_TIMEOUT_MS=10000
-GEMINI_EMBEDDING_MODEL=gemini-embedding-2
-GEMINI_EMBEDDING_DIMENSIONS=768
-GEMINI_EMBEDDING_TIMEOUT_MS=10000
-INTERNAL_API_BASE_URL=http://localhost:4000
-```
-
-Use `AI_LLM_PROVIDER=mock` to return the local deterministic reply without calling an external model.
-
-`AI_LLM_PROVIDER=openai` is reserved for future activation. The placeholder env keys are:
-
-```env
-OPENAI_API_KEY=<future key>
-OPENAI_MODEL=<future model>
-```
-
-When Gemini is enabled, the MCP flow performs local intent classification, context building, hybrid RAG, and guardrail checks before reply generation. Gemini receives the current message, recent conversation, detected reply language, and only the retrieved merchant/product/knowledge chunks. It is instructed not to invent missing store data or perform commerce actions. The deterministic fallback handles greetings and unknown questions without dumping unrelated store context.
-
-Gemini 3.1 Flash-Lite uses `thinking_level=minimal` for this low-latency customer-chat path. Complex reasoning is not required because answers must remain grounded in the supplied store records. The model can be overridden through `GEMINI_MODEL` when a project has additional quota.
+New persistent contract tests check all76 documented schema shapes, cross-field/security negatives, Unicode digests and import/declaration modes. The isolated boundary test intercepts transports and observes zero outbound generation/embedding attempts on its declared paths. This is separate from actual deployment egress, tenant authorization, semantic safety, terminal proof and model readiness, which remain pending. See README for actual final commands/results and deferred tests.

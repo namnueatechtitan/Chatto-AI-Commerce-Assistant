@@ -10,11 +10,11 @@ NestJS backend for authentication, merchants, RBAC scaffolds, channels, LINE web
 
 ## `apps/ai-service`
 
-TypeScript AI service scaffold for MCP-based mock replies, prompt management, context building, future OpenAI integration, RAG, embeddings, memory, guardrails, and evaluation.
+P1 strict unavailable AI boundary. src/app.ts owns ingress validation/authentication and sanitized errors; src/index.ts owns explicit configuration/startup. Generation/embedding facades are unavailable and have no provider transport. Existing deterministic utilities remain dormant for later MCP integration.
 
 ## `packages/shared`
 
-Shared TypeScript enums and interfaces for common status values and domain models.
+Root exports preserve existing domain enums/interfaces. The explicit @chatto/shared/ai-contract subpath owns strict Zod runtime schemas, derived types and pure digest/reference comparisons. scripts/build-runtime.cjs builds ESM and CommonJS declarations/runtime with a generated nested CommonJS package boundary. The root export does not import model/SDK/Prisma/Zod code.
 
 ## `packages/config`
 
@@ -105,3 +105,11 @@ The approved local application deployment is recorded in
 [local-deployment-20261005.md](../deployment/local-deployment-20261005.md).
 `scripts/line-webhook-gateway.cjs` provides a loopback upstream for a webhook-only
 HTTPS tunnel, preserving raw request bytes and excluding other API routes.
+
+## P1 additions and compatibility
+
+packages/shared/src/ai-contract.ts is the sole runtime wire validator. API and AI ai-contract.types.ts plus AI modules/mcp/schemas.ts re-export shared contracts. API legacy producer aliases stay explicitly separate until P3/P7; AppModule/main.ts require no P1 provider changes. packages/shared/scripts/ai-contract.test.cjs and apps/ai-service/scripts/p1-local-boundary.test.cjs are the new authorized regression paths.
+
+Shared/config build before API/AI/Web. Existing root scripts and Web source/manifest remain unchanged. New dependencies are Zod4.5.4 in shared and workspace links from API/AI; the P lockfile remains the foundation. P0 Compose process/LINE guards remain, while source also fails closed. src/modules/llm/gemini-client.ts, openai-client/index.ts and vector-store/index.ts are removed after entry/facade caller closure; database vector data and original branches stay intact. Full pinned M QA/retrieval/BGE/SDK transfer remains P5/P6, not P1.
+
+See the [wire amendment](../api-contract/phase-2-draft.md), [current AI boundary](mcp-phase-2.md) and root README for selections, source provenance, tests and pending runtime gates. Earlier deployment records describe their historical workspace and do not enable this candidate.

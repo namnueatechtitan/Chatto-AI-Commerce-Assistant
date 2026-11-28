@@ -16,7 +16,7 @@ COPY apps/web/package.json apps/web/package.json
 COPY packages/config/package.json packages/config/package.json
 COPY packages/shared/package.json packages/shared/package.json
 
-RUN pnpm install --frozen-lockfile
+RUN pnpm install --frozen-lockfile --ignore-scripts
 
 FROM dependencies AS source
 
@@ -34,7 +34,9 @@ CMD ["node", "apps/api/dist/main.js"]
 
 FROM source AS ai-service
 
-RUN pnpm --filter @chatto/ai-service build
+RUN pnpm --filter @chatto/shared build \
+    && pnpm --filter @chatto/config build \
+    && pnpm --filter @chatto/ai-service build
 
 CMD ["node", "apps/ai-service/dist/index.js"]
 

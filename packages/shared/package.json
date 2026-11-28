@@ -6,9 +6,42 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
-    "build": "tsc -p tsconfig.json"
+    "build": "node scripts/build-runtime.cjs",
+    "test:contracts": "node --test scripts/ai-contract.test.cjs"
   },
   "devDependencies": {
     "typescript": "^5.6.2"
+  },
+  "dependencies": {
+    "zod": "4.5.4"
+  },
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/runtime-cjs/index.d.ts",
+        "default": "./dist/runtime-cjs/index.js"
+      }
+    },
+    "./ai-contract": {
+      "import": {
+        "types": "./dist/ai-contract.d.ts",
+        "default": "./dist/ai-contract.js"
+      },
+      "require": {
+        "types": "./dist/runtime-cjs/ai-contract.d.ts",
+        "default": "./dist/runtime-cjs/ai-contract.js"
+      }
+    }
+  },
+  "typesVersions": {
+    "*": {
+      "ai-contract": [
+        "dist/runtime-cjs/ai-contract.d.ts"
+      ]
+    }
   }
 }

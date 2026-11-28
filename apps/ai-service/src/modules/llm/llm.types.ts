@@ -5,7 +5,7 @@ import type {
 } from "../../types/ai-contract.types";
 import type { RequestControl } from "../../request-budget";
 
-export type LlmProviderName = "mock" | "gemini" | "openai";
+export type LlmProviderName = "disabled" | "ollama";
 
 export interface GenerateLlmReplyInput {
   control?: RequestControl;
@@ -23,7 +23,7 @@ export interface GenerateLlmReplyResult {
   provider: LlmProviderName;
   model: string | null;
   text: string;
-  usedExternalProvider: boolean;
+  usedExternalProvider: false;
   latencyMs: number;
   timedOut?: boolean;
   error?: string;

@@ -27,3 +27,13 @@ coverage
 .vscode
 .DS_Store
 Thumbs.db
+
+# Source-only study, evaluation and local agent artifacts
+.agents
+.codex
+docs/rebuild-study
+outputs
+**/*.test.cjs
+apps/web/tests
+apps/api/tests
+.pnpm-store

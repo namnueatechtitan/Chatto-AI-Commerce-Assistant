@@ -1,3 +1,9 @@
+// Protected P producers migrate in P3/P7. These compatibility aliases are NOT v1 wire schemas.
+export * from "@chatto/shared/ai-contract";
+/** @deprecated Legacy producer only; strict ingress rejects this shape. */
+export type AiChatRequest = LegacyAiChatRequest;
+/** @deprecated Legacy diagnostic consumer only. */
+export type AiChatResponse = LegacyAiChatResponse;
 import type { MerchantAiSettings } from "../merchant-ai-settings/merchant-ai-settings.types";
 export type ChattoChannel = "line" | "web_chat" | "messenger";
 
@@ -23,7 +29,7 @@ export type AiSourceType =
   | "store_info"
   | "custom";
 
-export interface AiChatRequest {
+export interface LegacyAiChatRequest {
   request_id: string;
   merchant_id: string;
   channel: ChattoChannel;
@@ -45,7 +51,7 @@ export interface AiChatRequest {
   ai_context?: AiContextForRequest;
 }
 
-export interface AiChatResponse {
+export interface LegacyAiChatResponse {
   request_id: string;
   merchant_id: string;
   conversation_id: string;
@@ -60,7 +66,7 @@ export interface AiChatResponse {
     title: string;
   }>;
   generation?: {
-    provider: "mock" | "gemini" | "openai" | string;
+    provider: string;
     model: string | null;
     used_external_provider: boolean;
     fallback_used: boolean;

@@ -1,3 +1,7 @@
+// Strict wire types derive from shared schemas; remaining interfaces support dormant P utilities.
+export * from "@chatto/shared/ai-contract";
+export type { ChatRequest as AiChatRequest, ChatResponse as AiChatResponse, Profile as MerchantAiProfile } from "@chatto/shared/ai-contract";
+import type { Profile as MerchantAiProfile } from "@chatto/shared/ai-contract";
 export type ChattoChannel = "line" | "web_chat" | "messenger";
 
 export type AiIntent =
@@ -21,69 +25,6 @@ export type AiSourceType =
   | "return_policy"
   | "store_info"
   | "custom";
-
-export interface AiChatRequest {
-  request_id: string;
-  merchant_id: string;
-  channel: ChattoChannel;
-  conversation_id: string;
-  customer: {
-    id: string;
-    display_name?: string;
-  };
-  message: {
-    id: string;
-    text: string;
-    timestamp: string;
-  };
-  execution?: { deadline_at_ms: number };
-  ai_options?: {
-    language?: string;
-    top_k?: number;
-  };
-  ai_context?: AiContextForRequest;
-}
-
-export interface AiChatResponse {
-  request_id: string;
-  merchant_id: string;
-  conversation_id: string;
-  intent: AiIntent | string;
-  reply: {
-    text: string;
-    confidence: number;
-  };
-  sources?: Array<{
-    source_type: AiSourceType | string;
-    source_id: string;
-    title: string;
-  }>;
-  generation?: {
-    provider: "mock" | "gemini" | "openai" | string;
-    model: string | null;
-    used_external_provider: boolean;
-    fallback_used: boolean;
-    fallback_reason?: string;
-    latency_ms: number;
-    pipeline_latency_ms?: number;
-    context_export_ms?: number;
-    stage_timings?: Partial<Record<"document_embedding" | "query_embedding" | "vector_sync" | "retrieval" | "generation", { latency_ms: number; outcome: "completed" | "skipped" | "timed_out" | "cancelled" | "failed" }>>;
-    timed_out?: boolean;
-    provider_request_attempted?: boolean;
-    provider_success?: boolean;
-    error_category?: string;
-    provider_http_status?: number;
-    retrieved_chunk_count?: number;
-    fallback_source?: "merchant_policy" | "trusted_catalog" | "deterministic" | "none";
-  };
-  actions?: Array<Record<string, unknown>>;
-  handover_required: boolean;
-  mcp?: {
-    server: string;
-    resources_used: McpResourceName[];
-    tools_called: McpToolName[];
-  };
-}
 
 export interface ProductVariantForAi {
   id: string;
@@ -170,21 +111,6 @@ export interface MerchantSettingsForAi {
 }
 
 // Normalized contract supplied by the authenticated API; defaults live there.
-export interface MerchantAiProfile {
-  assistantName: string;
-  pronoun: string;
-  tone: "friendly" | "polite" | "professional" | "concise";
-  language: "th" | "en";
-  useEmoji: boolean;
-  responseLength: "short" | "medium" | "detailed";
-  capabilities: {
-    recommendProducts: boolean; checkStock: boolean; compareProducts: boolean; answerFaq: boolean;
-    showPrices: boolean; rememberCustomerInterest: boolean; showPromotions: boolean; recommendRelatedProducts: boolean;
-  };
-  rules: Array<{ id?: string; text: string; sortOrder: number }>;
-  fallbackBehavior: "notify_and_handoff" | "handoff_immediately" | "general_knowledge";
-}
-
 export interface AiKnowledgeDocument {
   merchant_id: string;
   source_type: AiSourceType | string;

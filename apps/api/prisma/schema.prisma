@@ -104,6 +104,7 @@ enum GuardrailSeverity {
 }
 
 model User {
+  aiExecutions                  AiExecution[]
   id                            String               @id @default(uuid()) @db.Uuid
   name                          String               @db.VarChar(255)
   email                         String?              @unique @db.VarChar(255)
@@ -126,6 +127,7 @@ model User {
 }
 
 model AuthSession {
+  aiExecutions AiExecution[]
   id        String   @id @default(uuid()) @db.Uuid
   tokenHash String   @unique @map("token_hash") @db.VarChar(64)
   userId    String   @map("user_id") @db.Uuid
@@ -135,6 +137,7 @@ model AuthSession {
   @@index([userId])
   @@index([expiresAt])
   @@map("auth_sessions")
+  @@unique([id, userId])
 }
 
 model GoogleOAuthAttempt {
@@ -160,6 +163,9 @@ model LineOAuthAttempt {
 }
 
 model Merchant {
+  aiPolicyRevision       BigInt                  @default(0) @map("ai_policy_revision")
+  knowledgeRevision      MerchantKnowledgeRevision?
+  aiExecutions           AiExecution[]
   id                     String                  @id @default(uuid()) @db.Uuid
   shopName               String                  @map("shop_name") @db.VarChar(255)
   slug                   String                  @unique @db.VarChar(255)
@@ -264,6 +270,7 @@ model RolePermission {
 }
 
 model MerchantUser {
+  aiExecutions    AiExecution[]
   id              String          @id @default(uuid()) @db.Uuid
   merchantId      String          @db.Uuid @map("merchant_id")
   userId          String          @db.Uuid @map("user_id")
@@ -282,6 +289,7 @@ model MerchantUser {
   @@index([userId])
   @@index([roleId])
   @@map("merchant_users")
+  @@unique([merchantId, id, userId])
 }
 
 model Platform {
@@ -297,6 +305,7 @@ model Platform {
 }
 
 model Channel {
+  aiExecutions          AiExecution[]
   id                    String        @id @default(uuid()) @db.Uuid
   merchantId            String        @db.Uuid @map("merchant_id")
   platformId            String        @db.Uuid @map("platform_id")
@@ -442,6 +451,7 @@ model VectorDocument {
 }
 
 model Customer {
+  aiExecutions       AiExecution[]
   id                 String            @id @default(uuid()) @db.Uuid
   merchantId         String            @db.Uuid @map("merchant_id")
   channelId          String            @db.Uuid @map("channel_id")
@@ -470,9 +480,11 @@ model Customer {
   @@index([externalUserId])
   @@index([email])
   @@map("customers")
+  @@unique([merchantId, id, channelId])
 }
 
 model Conversation {
+  aiExecutions    AiExecution[]
   id              String             @id @default(uuid()) @db.Uuid
   merchantId      String             @db.Uuid @map("merchant_id")
   customerId      String             @db.Uuid @map("customer_id")
@@ -497,10 +509,12 @@ model Conversation {
   @@index([channelId])
   @@index([assignedStaffId])
   @@map("conversations")
+  @@unique([merchantId, id, customerId, channelId])
   @@unique([merchantId, id])
 }
 
 model Message {
+  aiExecutions      AiExecution[]
   id                String       @id @default(uuid()) @db.Uuid
   merchantId        String       @db.Uuid @map("merchant_id")
   conversationId    String       @db.Uuid @map("conversation_id")
@@ -519,6 +533,7 @@ model Message {
   @@index([externalMessageId])
   @@index([senderId])
   @@map("messages")
+  @@unique([merchantId, id, conversationId])
 }
 
 enum AiResponseLength {
@@ -601,6 +616,9 @@ model PromptVersion {
 }
 
 model AiActionLog {
+  logicalDecisionKey String?       @unique @map("logical_decision_key") @db.VarChar(255)
+  executionId      String?         @unique @map("execution_id") @db.Uuid
+  execution        AiExecution?   @relation(fields: [merchantId, executionId], references: [merchantId, id], onDelete: NoAction, onUpdate: NoAction, map: "ai_action_logs_tenant_execution_fkey")
   id               String         @id @default(uuid()) @db.Uuid
   merchantId       String         @db.Uuid @map("merchant_id")
   conversationId   String?        @db.Uuid @map("conversation_id")
@@ -624,6 +642,7 @@ model AiActionLog {
   @@index([customerId])
   @@index([promptVersionId])
   @@map("ai_action_logs")
+  @@unique([merchantId, executionId])
 }
 
 model GuardrailEvent {
@@ -739,4 +758,90 @@ model HandoverAssignment {
   @@index([assignedAgentId])
   @@index([assignedById])
   @@map("handover_assignments")
+}
+
+model MerchantKnowledgeRevision {
+  merchantId String   @id @map("merchant_id") @db.Uuid
+  revision   BigInt   @default(0)
+  updatedAt  DateTime @default(now()) @map("updated_at")
+  merchant   Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@map("merchant_knowledge_revisions")
+}
+
+/// Durable P2 structure only. Backend authority and terminal-proof verification are P3+.
+model AiExecution {
+  id                     String   @id @default(uuid()) @db.Uuid
+  merchantId             String   @map("merchant_id") @db.Uuid
+  requestId              String   @map("request_id") @db.VarChar(128)
+  purpose                String   @db.VarChar(20)
+  scopedOperation        String?  @map("scoped_operation") @db.VarChar(64)
+  requestDigest          String   @map("request_digest") @db.VarChar(64)
+  capabilityHash         String   @unique @map("capability_hash") @db.VarChar(64)
+  channelId              String?  @map("channel_id") @db.Uuid
+  customerId             String?  @map("customer_id") @db.Uuid
+  conversationId         String?  @map("conversation_id") @db.Uuid
+  inboundMessageId       String?  @map("inbound_message_id") @db.Uuid
+  actorUserId            String?  @map("actor_user_id") @db.Uuid
+  actorMembershipId      String?  @map("actor_membership_id") @db.Uuid
+  sessionAuthorityId     String?  @map("session_authority_id") @db.Uuid
+  policyIdentity         String   @map("policy_identity") @db.VarChar(64)
+  policyRevision         BigInt   @map("policy_revision")
+  allowedOperations      Json     @map("allowed_operations")
+  responseClass          String   @map("response_class") @db.VarChar(30)
+  activationEpoch        DateTime? @map("activation_epoch")
+  credentialRevision     Int?     @map("credential_revision")
+  workDeadline           DateTime @db.Timestamptz(3) @map("work_deadline")
+  decisionDeadline       DateTime @db.Timestamptz(3) @map("decision_deadline")
+  deliveryDeadline       DateTime @db.Timestamptz(3) @map("delivery_deadline")
+  authorizationState     String   @default("issued") @map("authorization_state") @db.VarChar(20)
+  decisionState          String   @map("decision_state") @db.VarChar(20)
+  resourceState          String   @default("not_required") @map("resource_state") @db.VarChar(20)
+  deliveryState          String   @map("delivery_state") @db.VarChar(20)
+  rowVersion             BigInt   @default(0) @map("row_version")
+  runtimeId              String   @map("runtime_id") @db.VarChar(64)
+  runtimeEpoch           String   @map("runtime_epoch") @db.Uuid
+  workerId               String?  @map("worker_id") @db.VarChar(64)
+  ownerFence             String?  @map("owner_fence") @db.Uuid
+  ownerLeaseUntil        DateTime? @db.Timestamptz(3) @map("owner_lease_until")
+  leaseObservedAt        DateTime? @db.Timestamptz(3) @map("lease_observed_at")
+  evidenceLedger         Json     @default("[]") @map("evidence_ledger")
+  ledgerSequence         BigInt   @default(0) @map("ledger_sequence")
+  registeredOperations   Json     @default("[]") @map("registered_operations")
+  terminalObservations   Json     @default("[]") @map("terminal_observations")
+  terminalProofs         Json     @default("[]") @map("terminal_proofs")
+  compactedLedger        Json     @default("{\"through_sequence\":0,\"terminal_count\":0,\"digest\":null}") @map("compacted_ledger")
+  sharedBuildOwnership   Json     @default("[]") @map("shared_build_ownership")
+  terminalProofSummary   Json     @default("[]") @map("terminal_proof_summary")
+  generationOutstanding  Int      @default(0) @map("generation_outstanding")
+  embeddingOutstanding   Int      @default(0) @map("embedding_outstanding")
+  sqlOutstanding         Int      @default(0) @map("sql_outstanding")
+  callbackOutstanding    Int      @default(0) @map("callback_outstanding")
+  cpuOutstanding         Int      @default(0) @map("cpu_outstanding")
+  buildOutstanding       Int      @default(0) @map("build_outstanding")
+  createdAt              DateTime @db.Timestamptz(3) @default(now()) @map("created_at")
+  updatedAt              DateTime @db.Timestamptz(3) @updatedAt @map("updated_at")
+  merchant               Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  channel                Channel? @relation(fields: [merchantId, channelId], references: [merchantId, id], onDelete: NoAction, onUpdate: NoAction, map: "ai_executions_tenant_channel_fkey")
+  customer               Customer? @relation(fields: [merchantId, customerId, channelId], references: [merchantId, id, channelId], onDelete: NoAction, onUpdate: NoAction, map: "ai_executions_tenant_customer_fkey")
+  conversation           Conversation? @relation(fields: [merchantId, conversationId, customerId, channelId], references: [merchantId, id, customerId, channelId], onDelete: NoAction, onUpdate: NoAction, map: "ai_executions_tenant_conversation_fkey")
+  inboundMessage         Message? @relation(fields: [merchantId, inboundMessageId, conversationId], references: [merchantId, id, conversationId], onDelete: NoAction, onUpdate: NoAction, map: "ai_executions_tenant_inbound_fkey")
+  actor                  User? @relation(fields: [actorUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  membership             MerchantUser? @relation(fields: [merchantId, actorMembershipId, actorUserId], references: [merchantId, id, userId], onDelete: NoAction, onUpdate: NoAction, map: "ai_executions_tenant_membership_fkey")
+  session                AuthSession? @relation(fields: [sessionAuthorityId, actorUserId], references: [id, userId], onDelete: NoAction, onUpdate: NoAction, map: "ai_executions_actor_session_fkey")
+  decision               AiActionLog?
+
+  @@unique([merchantId, id])
+  @@index([merchantId, requestId])
+  @@index([merchantId, authorizationState, workDeadline], map: "ai_executions_merchant_authorization_deadline_idx")
+  @@index([merchantId, decisionState, decisionDeadline], map: "ai_executions_merchant_decision_deadline_idx")
+  @@index([merchantId, deliveryState, deliveryDeadline], map: "ai_executions_merchant_delivery_deadline_idx")
+  @@index([runtimeId, resourceState, runtimeEpoch], map: "ai_executions_runtime_resource_epoch_idx")
+  @@index([channelId])
+  @@index([customerId])
+  @@index([conversationId])
+  @@index([inboundMessageId])
+  @@index([actorMembershipId])
+  @@index([sessionAuthorityId])
+  @@map("ai_executions")
 }

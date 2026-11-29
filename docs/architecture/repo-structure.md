@@ -113,3 +113,39 @@ packages/shared/src/ai-contract.ts is the sole runtime wire validator. API and A
 Shared/config build before API/AI/Web. Existing root scripts and Web source/manifest remain unchanged. New dependencies are Zod4.5.4 in shared and workspace links from API/AI; the P lockfile remains the foundation. P0 Compose process/LINE guards remain, while source also fails closed. src/modules/llm/gemini-client.ts, openai-client/index.ts and vector-store/index.ts are removed after entry/facade caller closure; database vector data and original branches stay intact. Full pinned M QA/retrieval/BGE/SDK transfer remains P5/P6, not P1.
 
 See the [wire amendment](../api-contract/phase-2-draft.md), [current AI boundary](mcp-phase-2.md) and root README for selections, source provenance, tests and pending runtime gates. Earlier deployment records describe their historical workspace and do not enable this candidate.
+
+## P2 database foundations — 2026-11-29
+
+`apps/api/prisma/schema.prisma` preserves the 30 P models and adds
+`MerchantKnowledgeRevision` and `AiExecution` (32 models). The latter has 50 stored
+columns for immutable scope/policy/deadlines, four independent lifecycle states,
+one-time runtime ownership and bounded evidence/operation records. Merchant gains
+`aiPolicyRevision`; AiActionLog gains a nullable unique decision key/execution link.
+Existing platform FKs retain their actions; new execution references retain scope
+identities pending reviewed retention. There is no third lifecycle model.
+
+The ten historical migrations remain unchanged. The three additive migrations own
+separate responsibilities:
+
+- `20261128000100_local_knowledge_revision`: static-field invalidation and zero backfill.
+- `20261128000200_local_ai_execution_policy`: execution/decision associations and monotonic policy revision.
+- `20261128000300_local_ai_lifecycle_integrity`: closed states, immutable bindings,
+  bounded ledgers/counters, terminal compaction, delete guards and lifecycle indexes.
+
+`provisioning/api-runtime-grants.sql` remains the explicit runtime whitelist. It
+adds necessary invoker-trigger/settings/rule/audit/guard/ticket access and only
+`users.updated_at` UPDATE for activation row locks. It refuses ownership, privileged
+memberships, unsafe PUBLIC/default CREATE/TEMP permissions and privileged role
+attributes. Maintenance provisioning is separate; AI/Ollama gain no database access.
+
+P2 creates no controller, issuer, worker, queue, ledger writer, snapshot/query
+endpoint, MCP gateway or LINE coordinator. API/AI entry contracts and all Web,
+authentication, settings, activation and LINE application source remain unchanged.
+Customer AI continues to use the P1 unavailable boundary. P3 requires separate owner
+authorization and must coordinate revocation/logout with retained session anchors.
+
+The [P2 database record](../database/phase-2-schema.md) contains the DDL decisions,
+exact grant delta, source hashes, disposable PostgreSQL identity, fresh/upgrade/
+restore results, command/failure inventory and the partial V03/V06/V08/V11/V12/V14
+gate results. Validation uses temporary harnesses, never the normal application
+stack or an existing application database. No permanent test/helper path is added.

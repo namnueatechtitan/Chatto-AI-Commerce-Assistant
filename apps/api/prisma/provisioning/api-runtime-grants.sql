@@ -1,7 +1,27 @@
 -- Reviewed existing Phase 2 operations only. Run under the maintenance identity
 -- after the approved role is created. No ownership, future-table, schema CREATE,
 -- migration-history or administrative grants are made here.
-GRANT CONNECT ON DATABASE chatto_phase2 TO chatto_api_runtime;
+-- Apply to the explicitly selected database after all 13 migrations. Refuse unsafe
+-- defaults instead of silently changing other roles or PUBLIC privileges.
+BEGIN;
+DO $$
+DECLARE runtime_oid OID;
+BEGIN
+  SELECT oid INTO runtime_oid FROM pg_roles WHERE rolname='chatto_api_runtime'
+    AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolinherit);
+  IF runtime_oid IS NULL OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member=runtime_oid)
+    OR EXISTS (SELECT 1 FROM pg_database WHERE datname=current_database() AND datdba=runtime_oid)
+    OR EXISTS (SELECT 1 FROM pg_namespace WHERE nspowner=runtime_oid)
+    OR EXISTS (SELECT 1 FROM pg_class WHERE relowner=runtime_oid)
+    OR has_database_privilege('chatto_api_runtime',current_database(),'CREATE')
+    OR has_database_privilege('chatto_api_runtime',current_database(),'TEMP')
+    OR has_schema_privilege('chatto_api_runtime','public','CREATE')
+    OR EXISTS (SELECT 1 FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+      WHERE d.defaclobjtype IN ('r','S','n') AND a.grantee IN (0,runtime_oid)) THEN
+    RAISE EXCEPTION 'Runtime role/default privileges require reviewed maintenance provisioning';
+  END IF;
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO chatto_api_runtime',current_database());
+END $$;
 GRANT USAGE ON SCHEMA public TO chatto_api_runtime;
 
 GRANT SELECT, INSERT ON TABLE users, customers, merchant_users TO chatto_api_runtime;
@@ -16,3 +36,15 @@ GRANT UPDATE (name, updated_at) ON TABLE roles TO chatto_api_runtime;
 -- PostgreSQL FOR SHARE needs UPDATE on at least one column. Do not grant membership,
 -- user, merchant, role, status or identity-column updates merely to allow row locking.
 GRANT UPDATE (updated_at) ON TABLE merchant_users TO chatto_api_runtime;
+
+-- Existing settings/rule writers and activation FOR SHARE; no user identity/status mutation.
+GRANT INSERT, UPDATE ON TABLE ai_settings TO chatto_api_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE merchant_ai_rules TO chatto_api_runtime;
+GRANT UPDATE (updated_at) ON TABLE users TO chatto_api_runtime;
+
+-- Invoker triggers and future Backend-owned execution/decision transactions.
+GRANT SELECT, INSERT, UPDATE ON TABLE merchant_knowledge_revisions, ai_executions, ai_action_logs TO chatto_api_runtime;
+GRANT SELECT, INSERT ON TABLE guardrail_events TO chatto_api_runtime;
+GRANT SELECT, INSERT, UPDATE ON TABLE handover_tickets TO chatto_api_runtime;
+-- No execution/revision DELETE, migration-history, sequence or DDL grants.
+COMMIT;

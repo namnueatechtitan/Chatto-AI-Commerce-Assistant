@@ -1,119 +1,141 @@
-# Local AI and live LINE delivery are independent, explicit opt-ins.
+name: chatto-local-ai
+
+x-api-image: &api-image
+  image: chatto-local-api:local
+  build:
+    context: .
+    target: api
 
 services:
+  secrets-init:
+    image: node:22-alpine
+    command: ["node", "/scripts/docker-local-env.cjs", "init"]
+    volumes:
+      - ./scripts/docker-local-env.cjs:/scripts/docker-local-env.cjs:ro
+      - local-admin:/run/chatto-admin
+      - local-db:/run/chatto-db
+      - local-service:/run/chatto-service
+      - local-line:/run/chatto-line
+
   postgres:
     image: postgres:16-alpine
-    container_name: chatto-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: chatto_phase2
+      POSTGRES_DB: chatto_local
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Private database password required}
-    ports:
-      - "127.0.0.1:5432:5432"
+      POSTGRES_PASSWORD_FILE: /run/chatto-admin/postgres-password
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - local-postgres-data:/var/lib/postgresql/data
+      - local-admin:/run/chatto-admin:ro
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d chatto_phase2"]
-      interval: 3s
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "chatto_local"]
+      interval: 2s
       timeout: 3s
-      retries: 20
+      retries: 30
 
   db-init:
-    profiles: ["maintenance"]
-    image: chatto-api:local
-    build:
-      context: .
-      target: api
-    restart: "no"
-    environment:
-      DATABASE_URL: ${ADMIN_DATABASE_URL:?Admin database URL required}
-      CHECKPOINT_DISABLE: "1"
-    command: ["pnpm", "--filter", "@chatto/api", "prisma", "migrate", "deploy"]
+    <<: *api-image
+    command: ["node", "scripts/docker-local-db.cjs"]
+    volumes:
+      - local-admin:/run/chatto-admin:ro
+      - local-db:/run/chatto-db:ro
     depends_on:
       postgres:
         condition: service_healthy
 
+  ollama:
+    image: ollama/ollama@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
+    restart: unless-stopped
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+    volumes:
+      - ollama-models:/root/.ollama
+
+  ollama-init:
+    image: node:22-alpine
+    command: ["node", "/scripts/docker-ollama-init.cjs"]
+    environment:
+      AI_RUNTIME_ENABLED: ${AI_RUNTIME_ENABLED:-true}
+    volumes:
+      - ./scripts/docker-ollama-init.cjs:/scripts/docker-ollama-init.cjs:ro
+    depends_on:
+      ollama:
+        condition: service_started
+
   ai-service:
-    image: chatto-ai-service:local
+    image: chatto-local-ai-service:local
     build:
       context: .
       target: ai-service
-    container_name: chatto-ai-service
-    restart: "no"
+    command: ["node", "scripts/docker-local-env.cjs", "ai"]
+    restart: unless-stopped
     environment:
       NODE_ENV: production
       AI_SERVICE_PORT: 5000
-      AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN:?Private AI service token required}
-      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Private internal service token required}
       INTERNAL_API_BASE_URL: http://api:4000
-      AI_LLM_PROVIDER: ${AI_LLM_PROVIDER:-ollama}
-      AI_EMBEDDING_PROVIDER: ${AI_EMBEDDING_PROVIDER:-ollama}
-      AI_RUNTIME_ENABLED: ${AI_RUNTIME_ENABLED:-false}
-      OLLAMA_BASE_URL: http://host.docker.internal:11434
-      OLLAMA_MODEL: qwen3.5:9b
-      OLLAMA_EMBEDDING_MODEL: bge-m3
-      OLLAMA_EMBEDDING_DIMENSIONS: "1024"
-    ports:
-      - "127.0.0.1:5000:5000"
+      AI_LLM_PROVIDER: ollama
+      AI_EMBEDDING_PROVIDER: ollama
+      AI_RUNTIME_ENABLED: ${AI_RUNTIME_ENABLED:-true}
+      OLLAMA_BASE_URL: http://ollama:11434
+    volumes:
+      - local-service:/run/chatto-service:ro
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+      ollama-init:
+        condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:5000/health"]
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:5000/health"]
       interval: 5s
       timeout: 3s
       retries: 20
-      start_period: 5s
 
   api:
-    image: chatto-api:local
-    build:
-      context: .
-      target: api
-    container_name: chatto-api
+    <<: *api-image
+    command: ["node", "scripts/docker-local-env.cjs", "api"]
     restart: unless-stopped
     environment:
       NODE_ENV: production
       API_PORT: 4000
       AI_SERVICE_BASE_URL: http://ai-service:5000
-      AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN:?Private AI service token required}
       AI_SERVICE_TIMEOUT_MS: ${AI_SERVICE_TIMEOUT_MS:-32000}
-      AI_RUNTIME_ENABLED: ${AI_RUNTIME_ENABLED:-false}
-      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Private internal service token required}
-      DATABASE_URL: ${API_DATABASE_URL:?Restricted API database URL required}
-      JWT_SECRET: ${JWT_SECRET:-}
-      WEB_URL: ${WEB_URL:-http://localhost:3000}
+      AI_RUNTIME_ENABLED: ${AI_RUNTIME_ENABLED:-true}
+      WEB_URL: ${WEB_URL:-http://localhost:${CHATTO_WEB_PORT:-3000}}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-}
       LINE_LOGIN_CHANNEL_ID: ${LINE_LOGIN_CHANNEL_ID:-}
       LINE_LOGIN_CHANNEL_SECRET: ${LINE_LOGIN_CHANNEL_SECRET:-}
       LINE_LOGIN_REDIRECT_URI: ${LINE_LOGIN_REDIRECT_URI:-}
-      LINE_REPLY_TIMEOUT_MS: ${LINE_REPLY_TIMEOUT_MS:-5000}
-      LINE_CREDENTIAL_KEYRING: ${LINE_CREDENTIAL_KEYRING:-}
-      LINE_CREDENTIAL_ACTIVE_KEY_ID: ${LINE_CREDENTIAL_ACTIVE_KEY_ID:-}
       LINE_CREDENTIAL_VERIFICATION_ENABLED: ${LINE_CREDENTIAL_VERIFICATION_ENABLED:-false}
       LINE_REPLY_ENABLED: ${LINE_REPLY_ENABLED:-false}
-      SCAFFOLD_501_APPROVED_ROUTES: ${SCAFFOLD_501_APPROVED_ROUTES:-}
+      LINE_REPLY_TIMEOUT_MS: ${LINE_REPLY_TIMEOUT_MS:-5000}
     ports:
-      - "127.0.0.1:4000:4000"
+      - "127.0.0.1:${CHATTO_API_PORT:-4000}:4000"
+    volumes:
+      - local-db:/run/chatto-db:ro
+      - local-service:/run/chatto-service:ro
+      - local-line:/run/chatto-line:ro
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:4000/health"]
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:4000/health"]
       interval: 5s
       timeout: 3s
       retries: 20
-      start_period: 5s
 
   web:
-    image: chatto-web:local
+    image: chatto-local-web:local
     build:
       context: .
       target: web
       args:
-        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:4000}
+        NEXT_PUBLIC_API_BASE_URL: http://localhost:${CHATTO_API_PORT:-4000}
         API_INTERNAL_BASE_URL: http://api:4000
-    container_name: chatto-web
     restart: unless-stopped
     environment:
       NODE_ENV: production
@@ -121,45 +143,35 @@ services:
       API_INTERNAL_BASE_URL: http://api:4000
       LINE_PUBLIC_WEBHOOK_URL: ${LINE_PUBLIC_WEBHOOK_URL:-}
     ports:
-      - "3000:3000"
+      - "127.0.0.1:${CHATTO_WEB_PORT:-3000}:3000"
     depends_on:
       api:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:3000"]
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:3000"]
       interval: 5s
       timeout: 3s
       retries: 20
-      start_period: 5s
 
-  prisma-studio:
-    profiles: ["admin"]
-    image: chatto-api:local
-    container_name: chatto-prisma-studio
+  webhook-gateway:
+    image: node:22-alpine
+    command: ["node", "/scripts/line-webhook-gateway.cjs"]
     restart: unless-stopped
     environment:
-      DATABASE_URL: ${ADMIN_DATABASE_URL:?Admin database URL required}
-      CHECKPOINT_DISABLE: "1"
-    command:
-      - pnpm
-      - --filter
-      - "@chatto/api"
-      - exec
-      - prisma
-      - studio
-      - --schema
-      - prisma/schema.prisma
-      - --hostname
-      - 0.0.0.0
-      - --port
-      - "5555"
-      - --browser
-      - none
+      LINE_GATEWAY_MODE: docker
+    volumes:
+      - ./scripts/line-webhook-gateway.cjs:/scripts/line-webhook-gateway.cjs:ro
     ports:
-      - "127.0.0.1:5555:5555"
+      - "127.0.0.1:${CHATTO_WEBHOOK_PORT:-4001}:4001"
     depends_on:
-      postgres:
+      api:
         condition: service_healthy
 
 volumes:
-  postgres-data:
+  local-postgres-data:
+  local-admin:
+  local-db:
+  local-service:
+  local-line:
+  ollama-models:
+    name: ${CHATTO_MODEL_VOLUME:-chatto-local-ai-models}

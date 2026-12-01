@@ -1,6 +1,7 @@
 // Local tunnel upstream: only channel-specific LINE POSTs reach the API.
 // No bodies, signatures, cookies, authorization headers, or access logs are saved.
 const http = require('node:http');
+const inDocker = process.env.LINE_GATEWAY_MODE === 'docker';
 const route = /^\/webhooks\/line\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const server = http.createServer((request, response) => {
   if (request.method !== 'POST' || !route.test(request.url || '')) {
@@ -11,7 +12,7 @@ const server = http.createServer((request, response) => {
     if (typeof request.headers[name] === 'string') headers[name] = request.headers[name];
   }
   let bytes = 0;
-  const upstream = http.request({ hostname: '127.0.0.1', port: 4000, method: 'POST',
+  const upstream = http.request({ hostname: inDocker ? 'api' : '127.0.0.1', port: 4000, method: 'POST',
     path: request.url, headers, timeout: 60000 }, result => {
     response.writeHead(result.statusCode || 502, {
       'Content-Type': 'application/json', 'Cache-Control': 'no-store',
@@ -31,4 +32,4 @@ const server = http.createServer((request, response) => {
 server.requestTimeout = 35000;
 server.headersTimeout = 10000;
 server.on('error', () => { process.stderr.write('LINE gateway failed to bind; no request data logged.\n'); process.exitCode = 1; });
-server.listen(4001, '127.0.0.1', () => process.stdout.write('LINE gateway listening on loopback port 4001.\n'));
+server.listen(4001, inDocker ? '0.0.0.0' : '127.0.0.1', () => process.stdout.write('LINE gateway listening on port 4001.\n'));

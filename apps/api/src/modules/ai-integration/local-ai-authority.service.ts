@@ -1,0 +1,240 @@
+import { ForbiddenException, Injectable, ServiceUnavailableException } from "@nestjs/common";
+import { type AiExecution, type Prisma } from "@prisma/client";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import type { IncomingHttpHeaders } from "node:http";
+import {
+  canonicalHash, CONTRACT_VERSION, MerchantChatRequestSchema, requestDigest, TransportHeadersSchema,
+  type History, type LocalQaResponse, type MerchantChatRequest, type Policy, type TransportHeaders,
+} from "@chatto/shared/ai-contract";
+import { assertServiceToken } from "../../auth/service-token";
+import { PrismaService } from "../../prisma/prisma.service";
+import { activeAiEpoch } from "../merchant-activation/activation-readiness";
+import { AiPolicyResolver } from "../merchant-ai-settings/ai-policy.resolver";
+import { MerchantAiSettingsService } from "../merchant-ai-settings/merchant-ai-settings.service";
+import type { MerchantAiSettings } from "../merchant-ai-settings/merchant-ai-settings.types";
+
+export interface LocalLineChatInput {
+  merchantId: string;
+  channelId: string;
+  customerId: string;
+  conversationId: string;
+  messageId: string;
+  eventId: string;
+  revision: number;
+  activationEpoch: string;
+}
+
+type Operation = Policy["allowed_operations"][number];
+const retrievalOperations: Operation[] = ["knowledge.version", "knowledge.snapshot", "knowledge.query"];
+const runtimeEpoch = randomUUID();
+const workerId = "line-worker";
+const runtimeId = "chatto-line";
+const hashCapability = (capability: string) => createHash("sha256").update(capability).digest("hex");
+
+@Injectable()
+export class LocalAiAuthorityService {
+  private readonly policyResolver = new AiPolicyResolver();
+
+  constructor(private readonly prisma: PrismaService, private readonly settings: MerchantAiSettingsService) {}
+
+  issue(job: LocalLineChatInput, workDeadline: Date): Promise<{ request: MerchantChatRequest; headers: TransportHeaders }> {
+    return this.prisma.$transaction(async db => {
+      const { merchant, message } = await this.lineScope(db, job);
+      const profile = await this.settings.getSettingsForMerchant(job.merchantId, db);
+      const policy = this.policy(profile, message.content, merchant.aiPolicyRevision);
+      const history = policy.allows_history ? await this.history(db, job, message.createdAt) : [];
+      const id = randomUUID();
+      const capability = randomBytes(32).toString("base64url");
+      const owner = { runtime_id: runtimeId, runtime_epoch: runtimeEpoch, execution_id: id, worker_id: workerId, owner_fence: randomUUID() };
+      const decisionDeadline = new Date(workDeadline.getTime() + 2000);
+      const deliveryDeadline = new Date(decisionDeadline.getTime() + 6000);
+      const draft: MerchantChatRequest = {
+        schema_version: CONTRACT_VERSION, request_id: job.eventId, merchant_id: job.merchantId,
+        channel: "line", channel_id: job.channelId, conversation_id: job.conversationId,
+        customer: { id: job.customerId }, message: { id: job.messageId, text: message.content, timestamp: message.createdAt.toISOString() },
+        ai_options: { backend_retrieval: true, language: profile.language, top_k: 5, response_class: "merchant_qa" },
+        execution: { id, deadline_at_ms: workDeadline.getTime(), decision_deadline_at_ms: decisionDeadline.getTime(),
+          delivery_deadline_at_ms: deliveryDeadline.getTime(), activation_epoch: job.activationEpoch, credential_revision: job.revision,
+          policy_identity: policy.identity, policy_revision: policy.revision, request_digest: "", purpose: "chat_line", owner },
+        policy,
+        ai_context: {
+          policy_denied: policy.denied, vector_sync_allowed: false, conversation_history: history,
+          merchant_settings: {
+            merchant_id: job.merchantId, store_name: merchant.shopName, bot_name: profile.assistantName,
+            default_language: profile.language, ai_tone: profile.tone, rules: profile.rules.map(rule => rule.text),
+            enabled_features: { product_qa: true, recommendation: profile.capabilities.recommendProducts,
+              checkout: false, memory: profile.capabilities.rememberCustomerInterest, human_handover: true },
+            ai_profile: profile,
+          },
+        },
+        purpose: "chat_line", response_class: "merchant_qa",
+      };
+      draft.execution.request_digest = requestDigest(draft);
+      const parsed = MerchantChatRequestSchema.safeParse(draft);
+      if (!parsed.success || workDeadline.getTime() <= Date.now()) throw new ServiceUnavailableException("Invalid local AI context");
+      await db.aiExecution.create({ data: {
+        id, merchantId: job.merchantId, requestId: job.eventId, purpose: "chat_line", requestDigest: draft.execution.request_digest,
+        capabilityHash: hashCapability(capability), channelId: job.channelId, customerId: job.customerId,
+        conversationId: job.conversationId, inboundMessageId: job.messageId, policyIdentity: policy.identity,
+        policyRevision: merchant.aiPolicyRevision, allowedOperations: policy.allowed_operations, responseClass: "merchant_qa",
+        activationEpoch: new Date(job.activationEpoch), credentialRevision: job.revision,
+        workDeadline, decisionDeadline, deliveryDeadline, decisionState: "pending", deliveryState: "unreserved", runtimeId, runtimeEpoch,
+      } });
+      await db.aiExecution.update({ where: { id }, data: { authorizationState: "live", resourceState: "owned",
+        workerId, ownerFence: owner.owner_fence, rowVersion: { increment: 1 } } });
+      return { request: parsed.data, headers: {
+        "x-request-id": job.eventId, "x-merchant-id": job.merchantId, "x-ai-execution-id": id,
+        "x-ai-execution-capability": capability, "x-ai-owner-fence": owner.owner_fence, "x-ai-worker-id": workerId,
+      } };
+    }, { isolationLevel: "RepeatableRead" });
+  }
+
+  async require(headers: IncomingHttpHeaders, operation?: Operation) {
+    assertServiceToken(typeof headers.authorization === "string" ? headers.authorization : undefined);
+    const binding = TransportHeadersSchema.safeParse({
+      "x-request-id": headers["x-request-id"], "x-merchant-id": headers["x-merchant-id"],
+      "x-ai-execution-id": headers["x-ai-execution-id"], "x-ai-execution-capability": headers["x-ai-execution-capability"],
+      "x-ai-owner-fence": headers["x-ai-owner-fence"], "x-ai-worker-id": headers["x-ai-worker-id"],
+    });
+    if (!binding.success) throw new ForbiddenException("Invalid AI execution binding");
+    const input = binding.data;
+    return this.prisma.$transaction(async db => {
+      const execution = await db.aiExecution.findFirst({ where: {
+        id: input["x-ai-execution-id"], merchantId: input["x-merchant-id"], requestId: input["x-request-id"],
+        capabilityHash: hashCapability(input["x-ai-execution-capability"]), ownerFence: input["x-ai-owner-fence"],
+        workerId: input["x-ai-worker-id"], purpose: "chat_line", runtimeId, runtimeEpoch,
+        authorizationState: "live", resourceState: "owned", workDeadline: { gt: new Date() },
+      } });
+      if (!execution) throw new ForbiddenException("AI execution is unavailable");
+      const policy = await this.currentPolicy(db, execution, this.job(execution));
+      if (operation && !policy.allowed_operations.includes(operation)) throw new ForbiddenException("AI operation is unavailable");
+      return { merchantId: execution.merchantId, deadlineAtMs: execution.workDeadline.getTime(),
+        policy, requestDigest: execution.requestDigest };
+    }, { isolationLevel: "RepeatableRead" });
+  }
+
+  async reserve(db: Prisma.TransactionClient, job: LocalLineChatInput, response: LocalQaResponse): Promise<boolean> {
+    const execution = await db.aiExecution.findFirst({ where: { id: response.execution_id,
+      merchantId: job.merchantId, requestId: job.eventId, inboundMessageId: job.messageId, runtimeId, runtimeEpoch,
+      authorizationState: "live", resourceState: "owned", decisionState: "pending", decisionDeadline: { gt: new Date() } } });
+    if (!execution) throw new ForbiddenException("AI decision is unavailable");
+    await this.currentPolicy(db, execution, job);
+    if (!(await this.currentKnowledge(db, job.merchantId, response.knowledge_version)))
+      throw new ForbiddenException("Merchant knowledge changed during AI processing");
+    await db.aiExecution.update({ where: { id: execution.id }, data: { decisionState: "validating", rowVersion: { increment: 1 } } });
+    await db.aiActionLog.create({ data: { merchantId: job.merchantId, conversationId: job.conversationId, customerId: job.customerId,
+      executionId: execution.id, logicalDecisionKey: `${job.merchantId}:${job.messageId}:ai_reply`, actionType: "ai_reply_decision",
+      status: response.decision === "handover" ? "HUMAN_REVIEW_REQUIRED" : "VALIDATED", confidence: response.reply.confidence,
+      outputJson: { decision: response.decision, route: response.route, reason: response.reason_code,
+        evidenceIds: response.evidence.map(source => source.source_id), knowledgeVersion: response.knowledge_version },
+    } });
+    await db.aiExecution.update({ where: { id: execution.id }, data: { authorizationState: "closed", resourceState: "released",
+      decisionState: "accepted", deliveryState: "reserved", rowVersion: { increment: 1 } } });
+    if (response.decision !== "handover") return true;
+    // The reservation and handover commit together under the existing per-merchant LINE lock.
+    await db.handoverTicket.create({ data: { merchantId: job.merchantId, conversationId: job.conversationId,
+      customerId: job.customerId, reason: response.reason_code } });
+    await db.conversation.update({ where: { id: job.conversationId, merchantId: job.merchantId },
+      data: { status: "HANDOVER_REQUESTED" } });
+    const profile = await this.settings.getSettingsForMerchant(job.merchantId, db);
+    if (profile.fallbackBehavior !== "handoff_immediately") return true;
+    await this.delivery(db, execution.id, "suppressed");
+    return false;
+  }
+
+  async deliverable(db: Prisma.TransactionClient, job: LocalLineChatInput, response: LocalQaResponse): Promise<boolean> {
+    const execution = await db.aiExecution.findFirst({ where: { id: response.execution_id, merchantId: job.merchantId,
+      requestId: job.eventId, inboundMessageId: job.messageId, deliveryState: "reserved", deliveryDeadline: { gt: new Date() } } });
+    if (!execution || execution.activationEpoch?.toISOString() !== job.activationEpoch || execution.credentialRevision !== job.revision)
+      return false;
+    const merchant = await db.merchant.findUnique({ where: { id: job.merchantId }, select: { aiPolicyRevision: true } });
+    return merchant?.aiPolicyRevision === execution.policyRevision &&
+      await this.currentKnowledge(db, job.merchantId, response.knowledge_version) && execution.deliveryDeadline.getTime() > Date.now();
+  }
+
+  async delivery(db: Prisma.TransactionClient, executionId: string, state: "sending" | "delivered" | "rejected" | "unknown" | "suppressed") {
+    await db.aiExecution.update({ where: { id: executionId }, data: { deliveryState: state, rowVersion: { increment: 1 } } });
+  }
+
+  async fail(merchantId: string, requestId: string, db: Prisma.TransactionClient = this.prisma,
+    decisionState: "failed" | "suppressed" = "failed"): Promise<void> {
+    await db.aiExecution.updateMany({ where: { merchantId, requestId, runtimeId, runtimeEpoch,
+      authorizationState: "live", decisionState: "pending" }, data: { authorizationState: "revoked", resourceState: "released",
+      decisionState, rowVersion: { increment: 1 } } });
+  }
+
+  private async currentKnowledge(db: Prisma.TransactionClient, merchantId: string, version: string | null): Promise<boolean> {
+    if (version === null) return true;
+    // Keep a matching committed revision current through the LINE reservation or send.
+    const [row] = await db.$queryRaw<Array<{ revision: bigint }>>`
+      SELECT revision FROM merchant_knowledge_revisions WHERE merchant_id = ${merchantId}::uuid FOR SHARE`;
+    return row?.revision.toString() === version;
+  }
+
+  private async currentPolicy(db: Prisma.TransactionClient, execution: AiExecution, job: LocalLineChatInput): Promise<Policy> {
+    const { merchant, message } = await this.lineScope(db, job);
+    if (merchant.aiPolicyRevision !== execution.policyRevision) throw new ForbiddenException("Merchant AI policy changed");
+    const profile = await this.settings.getSettingsForMerchant(job.merchantId, db);
+    const policy = this.policy(profile, message.content, merchant.aiPolicyRevision);
+    if (policy.identity !== execution.policyIdentity) throw new ForbiddenException("Merchant AI policy changed");
+    return policy;
+  }
+
+  private job(execution: AiExecution): LocalLineChatInput {
+    const { merchantId, channelId, customerId, conversationId, inboundMessageId, requestId, credentialRevision, activationEpoch } = execution;
+    if (!channelId || !customerId || !conversationId || !inboundMessageId || !credentialRevision || !activationEpoch)
+      throw new ForbiddenException("Invalid AI execution scope");
+    return { merchantId, channelId, customerId, conversationId, messageId: inboundMessageId, eventId: requestId,
+      revision: credentialRevision, activationEpoch: activationEpoch.toISOString() };
+  }
+
+  private async lineScope(db: Prisma.TransactionClient, job: LocalLineChatInput) {
+    const [merchant, message, epoch, event] = await Promise.all([
+      db.merchant.findFirst({ where: { id: job.merchantId, status: { in: ["ACTIVE", "TRIAL"] } },
+        select: { shopName: true, aiPolicyRevision: true } }),
+      db.message.findFirst({ where: { id: job.messageId, merchantId: job.merchantId,
+        conversationId: job.conversationId, senderType: "CUSTOMER", messageType: "TEXT",
+        conversation: { merchantId: job.merchantId, customerId: job.customerId, channelId: job.channelId, status: "AI_ACTIVE",
+          customer: { merchantId: job.merchantId, channelId: job.channelId, isBlocked: false },
+          channel: { merchantId: job.merchantId, credentialRevision: job.revision, status: "CONNECTED", isConnected: true } },
+      }, select: { content: true, metadata: true, createdAt: true } }),
+      activeAiEpoch(db, job.merchantId),
+      db.lineWebhookEvent.findFirst({ where: { webhookEventId: job.eventId, merchantId: job.merchantId,
+        channelId: job.channelId, processedAt: null, rawPayload: { path: ["phase"], equals: "ai_started" } }, select: { id: true } }),
+    ]);
+    const metadata = message?.metadata as { line?: { sourceWebhookEventId?: string } } | null;
+    if (!merchant || !message || !event || metadata?.line?.sourceWebhookEventId !== job.eventId || epoch !== job.activationEpoch)
+      throw new ForbiddenException("LINE AI scope is unavailable");
+    return { merchant, message };
+  }
+
+  private policy(profile: MerchantAiSettings, message: string, revision: bigint): Policy {
+    const resolved = this.policyResolver.resolve(profile, message);
+    const value: Omit<Policy, "identity"> = {
+      mode: "conservative-v1", denied: resolved.denied, revision: revision.toString(),
+      disabled_capabilities: (Object.keys(profile.capabilities) as Array<keyof MerchantAiSettings["capabilities"]>)
+        .filter(name => !profile.capabilities[name]),
+      allowed_operations: ["execution.checkpoint", ...(resolved.products || resolved.knowledge ? retrievalOperations : [])],
+      allows_product_evidence: resolved.products, allows_knowledge_evidence: resolved.knowledge,
+      allows_history: resolved.history, general_knowledge_allowed: profile.fallbackBehavior === "general_knowledge",
+    };
+    return { ...value, identity: canonicalHash({ profile, policy: value }) };
+  }
+
+  private async history(db: Prisma.TransactionClient, job: LocalLineChatInput, before: Date): Promise<History[]> {
+    const messages = await db.message.findMany({ where: { merchantId: job.merchantId, conversationId: job.conversationId,
+      createdAt: { lt: before }, messageType: "TEXT", OR: [
+        { senderType: "CUSTOMER" },
+        { senderType: "AI", metadata: { path: ["line", "delivery"], equals: "delivered" } },
+      ] }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 8,
+    select: { id: true, content: true, createdAt: true, senderType: true, metadata: true } });
+    return messages.reverse().filter(row => row.content.trim().length > 0 && row.content.length <= 12000)
+      .map(row => {
+        const decision = (row.metadata as { ai?: { decision?: string } } | null)?.ai?.decision;
+        return { id: row.id, content: row.content, created_at: row.createdAt.toISOString(),
+          sender_type: row.senderType === "AI" ? "ai" : "customer",
+          decision: decision === "answer" || decision === "clarify" || decision === "handover" ? decision : null,
+          response_class: null };
+      });
+  }
+}

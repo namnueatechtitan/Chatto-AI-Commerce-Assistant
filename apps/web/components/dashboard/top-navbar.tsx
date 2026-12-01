@@ -1,5 +1,6 @@
 "use client";
 import { Bell, ChevronDown, Menu } from "lucide-react";
+import Link from "next/link";
 import type { RefObject } from "react";
 import type { AuthUser } from "../../lib/auth";
 import type { MerchantMembership } from "../../lib/merchants";
@@ -23,7 +24,13 @@ export function TopNavbar({ user, selected, onMenu, menuOpen, menuButtonRef }: {
     <div className={styles.navRight}>
       <AiRuntimeStatus enabled={readiness?.aiEnabled} loading={loading} error={error} />
       <details className={styles.notifications}><summary aria-label="Open notifications" className={styles.iconButton}><Bell size={22} /></summary><div className={styles.popover}>ยังไม่มีระบบแจ้งเตือน</div></details>
-      <details className={styles.profile}><summary><ProfileAvatar src={user.avatarUrl} /><span><strong>{user.name}</strong><small>{selected?.role.name ?? "ยังไม่ได้เลือกร้าน"}</small></span><ChevronDown size={18} aria-hidden="true" /></summary><div className={styles.popover}><LogoutButton /></div></details>
+      <details className={styles.profile}>
+        <summary><ProfileAvatar src={user.avatarUrl} /><span><strong>{user.name}</strong><small>{selected?.role.name ?? "ยังไม่ได้เลือกร้าน"}</small></span><ChevronDown size={18} aria-hidden="true" /></summary>
+        <div className={styles.popover}>
+          <p><Link href="/merchants">ร้านค้าของฉัน</Link></p>
+          <LogoutButton />
+        </div>
+      </details>
     </div>
   </header>;
 }

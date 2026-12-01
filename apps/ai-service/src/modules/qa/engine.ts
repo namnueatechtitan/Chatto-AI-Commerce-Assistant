@@ -1,0 +1,203 @@
+import { LocalQaResponseSchema, type LocalQaResponse, type MerchantChatRequest } from "@chatto/shared/ai-contract";
+import { operationControl, type RequestBudget } from "../../request-budget";
+import type { VectorDocumentForAi } from "../../types/ai-contract.types";
+import { GuardrailService, safeHandoverReply } from "../guardrails";
+import { chatModel, InvalidModelResponse, OllamaClient } from "../llm/ollama-client";
+import { retrieveDocuments } from "../retrieval";
+import { BackendCallbackError, type HttpKnowledgeBackend } from "./backend";
+import { bindClaims, snapshotDocuments, sqlEvidence, type QaEvidence } from "./evidence";
+import { LocalEmbeddings } from "./local-embeddings";
+import { parsePlan, parseSelection, plannerInstruction, plannerSchema, selectorInstruction, selectorSchema } from "./planner";
+
+type KnowledgeBackend = Pick<HttpKnowledgeBackend, "version" | "snapshot" | "query">;
+type Route = LocalQaResponse["route"];
+type Evidence = LocalQaResponse["evidence"];
+type Decision = LocalQaResponse["decision"];
+
+const inventoryQuestion = /\b(?:stock|inventory|available\s+(?:quantity|units)|availability)\b|(?:สต็อก|สต๊อก|ของเหลือ|ของหมด|สินค้าคงเหลือ|จำนวนคงเหลือ|ยังมีของ|พร้อมส่ง)/iu;
+const priceQuestion = /\b(?:price|prices|cost|costs|how much)\b|(?:ราคา|กี่บาท|เท่า[ไห]ร่)/iu;
+const priceFact = /\b(?:price|cost)\b.{0,24}\d|\d[\s,.\d]{0,20}(?:\bTHB\b|\bUSD\b|บาท)|[$฿€£]\s*\d|ราคา.{0,24}\d/iu;
+const promotionQuestion = /\b(?:promotion|promotional|coupon|discount|sale price)\b|(?:โปรโมชั่น|โปรโมชัน|ส่วนลด|คูปอง)/iu;
+const greeting = /^(?:hello|hi|hey|สวัสดี(?:ครับ|ค่ะ|คะ)?)[!?.\s]*$/iu;
+const maxGenerationCalls = 4;
+
+export class QaEngine {
+  private readonly guardrails = new GuardrailService();
+  private readonly embeddings: LocalEmbeddings;
+  private readonly snapshotCache = new Map<string, { key: string; documents: VectorDocumentForAi[] }>();
+
+  constructor(private readonly ollama: Pick<OllamaClient, "generateJson" | "embed"> = new OllamaClient()) {
+    this.embeddings = new LocalEmbeddings(ollama);
+  }
+
+  async answer(request: MerchantChatRequest, backend: KnowledgeBackend, budget: RequestBudget): Promise<LocalQaResponse> {
+    const { policy, merchant_id: merchantId } = request;
+    const message = request.message.text;
+    const language = request.ai_options.language;
+    const history = policy.allows_history ? request.ai_context.conversation_history.slice(-8).map(row => ({
+      sender: row.sender_type, content: row.content.slice(0, 500), decision: row.decision,
+    })) : [];
+    const hasPricePermission = !policy.disabled_capabilities.includes("showPrices");
+    const hasPromotionPermission = !policy.disabled_capabilities.includes("showPromotions");
+    let route: Route = "clarify";
+    let calls = 0;
+    const generate = (system: string, input: object, schema: Record<string, unknown>) => {
+      budget.signal.throwIfAborted();
+      if (++calls > maxGenerationCalls) throw new InvalidModelResponse();
+      return this.ollama.generateJson(system, input, schema, budget.signal);
+    };
+    const response = (decision: Decision, reason: string, text: string, evidence: Evidence = [], version: string | null = null) => {
+      const confidence = decision === "answer" ? 1 : 0;
+      return LocalQaResponseSchema.parse({
+        schema_version: "chatto.local.qa.v1",
+        request_id: request.request_id,
+        execution_id: request.execution.id,
+        merchant_id: merchantId,
+        conversation_id: request.conversation_id,
+        message_id: request.message.id,
+        knowledge_version: version,
+        decision, route,
+        reason_code: reason,
+        reply: { text, confidence },
+        generation: { provider: "ollama", model: chatModel, latency_ms: budget.elapsedMs(), fallback_used: decision !== "answer" },
+        evidence,
+      });
+    };
+    const handover = (reason: string, blocked = false) => response("handover", reason, safeHandoverReply(language, blocked));
+    const clarify = (reason: string) => {
+      const lastAssistant = [...history].reverse().find(row => row.sender === "ai" || row.sender === "human_agent");
+      if (lastAssistant?.decision === "clarify") return handover("CLARIFICATION_UNRESOLVED");
+      return response("clarify", reason,
+        language === "th" ? "ช่วยระบุชื่อสินค้า รุ่น หรือเรื่องที่ต้องการสอบถามเพิ่มเติมได้ไหมคะ"
+          : "Which product, variant, or policy would you like to ask about?");
+    };
+
+    try {
+      const guard = this.guardrails.evaluate(message);
+      if (!guard.allowed || guard.requires_handover) return handover(guard.reasons[0] ?? "UNSAFE_INPUT", !guard.allowed);
+      if (message.length > 2500) return handover("QUESTION_CAPACITY_EXCEEDED");
+      if (policy.denied || request.ai_context.policy_denied || inventoryQuestion.test(message) ||
+        (!hasPricePermission && priceQuestion.test(message)) || (!hasPromotionPermission && promotionQuestion.test(message))) {
+        return handover("MERCHANT_POLICY_DENIED");
+      }
+      if (greeting.test(message.trim())) return clarify("CONTEXT_FREE_GREETING");
+      if (!this.guardrails.evaluateContext(JSON.stringify(history)).allowed) return handover("UNSAFE_HISTORY");
+
+      const prompt = { question: message, history, language, price_allowed: hasPricePermission };
+      const plan = parsePlan(await generate(plannerInstruction, prompt, plannerSchema));
+      route = plan.route;
+      if (route === "clarify") return clarify("AMBIGUOUS_QUESTION");
+      if (!policy.allowed_operations.includes("knowledge.version") ||
+        (plan.sql && (!policy.allowed_operations.includes("knowledge.query") || !policy.allows_product_evidence)) ||
+        (plan.search_query && !policy.allowed_operations.includes("knowledge.snapshot"))) {
+        return handover("MERCHANT_POLICY_DENIED");
+      }
+      const version = await backend.version(budget.signal);
+      const evidence: QaEvidence[] = [];
+      if (plan.sql) {
+        let result;
+        try {
+          result = await backend.query(plan.sql, version, budget.signal);
+        } catch (error) {
+          if (!(error instanceof BackendCallbackError) || error.status !== 400 ||
+            (error.code !== undefined && error.code !== "INVALID_READONLY_QUERY")) throw error;
+          const repair = parsePlan(await generate(
+            `${plannerInstruction}\nThe backend rejected the previous SQL. Return a corrected query with route sql.`,
+            { ...prompt, rejected_sql: plan.sql }, plannerSchema));
+          if (repair.route !== "sql" || !repair.sql) return handover("INVALID_READONLY_QUERY");
+          result = await backend.query(repair.sql, version, budget.signal);
+        }
+        if (result.truncated) return handover("INCOMPLETE_SQL_EVIDENCE");
+        if (!hasPricePermission && result.columns.some(column => ["price", "currency"].includes(column))) {
+          return handover("MERCHANT_POLICY_DENIED");
+        }
+        evidence.push(...sqlEvidence(result.rows, language).slice(0, 5));
+      }
+      if (plan.search_query) {
+        const ranked = await this.retrieve(request, backend, version, plan.search_query, budget);
+        evidence.push(...ranked.map(chunk => ({
+          id: `rag:${chunk.metadata.chunkId}`,
+          sourceId: chunk.source_id,
+          origin: "rag" as const,
+          title: chunk.title,
+          text: chunk.chunk_text,
+        })));
+      }
+      const allowedEvidence = evidence.filter(item =>
+        !inventoryQuestion.test(item.text) &&
+        (hasPricePermission || !priceFact.test(item.text)) &&
+        (hasPromotionPermission || !promotionQuestion.test(item.text)) &&
+        this.guardrails.evaluateContext(`${item.title}\n${item.text}`).allowed);
+      if (!allowedEvidence.length) return handover("NO_VERIFIED_EVIDENCE");
+      const selectorInput = {
+        question: message,
+        history: history.filter(row => row.sender === "customer"),
+        language,
+        evidence: allowedEvidence.map(item => ({ source_id: item.id, type: item.origin, title: item.title, text: item.text })),
+      };
+      const select = async (instruction: string) => {
+        const selection = parseSelection(await generate(instruction, selectorInput, selectorSchema));
+        return { selection, bound: selection.answerable ? bindClaims(selection.claims, allowedEvidence) : null };
+      };
+      let selected = await select(selectorInstruction).catch(error => {
+        if (error instanceof InvalidModelResponse && calls < maxGenerationCalls) return null;
+        throw error;
+      });
+      if ((!selected || (selected.selection.answerable && !selected.bound)) && calls < maxGenerationCalls) {
+        selected = await select(`${selectorInstruction}\nCheck that the output matches the JSON schema exactly. Copy source IDs and quote text character for character.`);
+      }
+      if (selected?.selection.ambiguous) return clarify("AMBIGUOUS_EVIDENCE");
+      const bound = selected?.bound;
+      if (!bound?.length ||
+        (plan.sql && !bound.some(claim => claim.origin === "sql")) ||
+        (plan.search_query && !bound.some(claim => claim.origin === "rag"))) return handover("INSUFFICIENT_EVIDENCE");
+
+      const verified = bound.map(({ source_id, quote }) => ({ source_id, quote }));
+      const reply = verified.map(claim => claim.quote).join("\n\n");
+      if (!this.guardrails.evaluateOutput({
+        reply, chunks: allowedEvidence.map(item => ({ chunk_text: item.text })), requires_evidence: true,
+      }).allowed) return handover("UNSAFE_OUTPUT");
+      if (await backend.version(budget.signal) !== version) return handover("STALE_KNOWLEDGE");
+      budget.signal.throwIfAborted();
+      return response("answer", "SOURCE_SPANS_VERIFIED", reply, verified, version);
+    } catch (error) {
+      if (budget.signal.aborted) return handover("DEADLINE_EXCEEDED");
+      if (error instanceof InvalidModelResponse) return handover("INVALID_MODEL_OUTPUT");
+      if (error instanceof BackendCallbackError && error.status === 409) return handover("STALE_KNOWLEDGE");
+      return handover("QA_UNAVAILABLE");
+    }
+  }
+
+  private async retrieve(request: MerchantChatRequest, backend: KnowledgeBackend, version: string, query: string, budget: RequestBudget) {
+    const merchantId = request.merchant_id;
+    const key = JSON.stringify([version, request.policy.identity, request.policy.revision]);
+    const cached = this.snapshotCache.get(merchantId);
+    const documents = cached?.key === key ? cached.documents
+      : snapshotDocuments(await backend.snapshot(version, budget.signal), request.policy);
+    if (cached?.key !== key) {
+      this.snapshotCache.delete(merchantId);
+      this.snapshotCache.set(merchantId, { key, documents });
+      while (this.snapshotCache.size > 8) this.snapshotCache.delete(this.snapshotCache.keys().next().value!);
+    }
+    if (!documents.length) return [];
+
+    const options = { merchantId, topK: request.ai_options.top_k };
+    const embeddingBudget = operationControl(Math.min(3500, budget.remainingMs() - 4000), budget.signal);
+    let queryEmbedding;
+    let rankableDocuments = documents;
+    try {
+      queryEmbedding = await this.embeddings.query(merchantId, query, embeddingBudget.signal).catch(() => undefined);
+      if (queryEmbedding) {
+        const lexicalCandidates = retrieveDocuments(query, documents, undefined, { ...options, topK: 10, mode: "bm25" });
+        const priority = new Set(lexicalCandidates.map(chunk => chunk.metadata.chunkId));
+        const prioritized = [...documents.filter(document => priority.has(document.metadata?.chunkId)),
+          ...documents.filter(document => !priority.has(document.metadata?.chunkId))];
+        rankableDocuments = await this.embeddings.rankableDocuments(merchantId, prioritized, embeddingBudget.signal);
+      }
+    } finally {
+      embeddingBudget.dispose();
+    }
+    budget.signal.throwIfAborted();
+    return retrieveDocuments(query, rankableDocuments, queryEmbedding, { ...options, mode: "hybrid" });
+  }
+}

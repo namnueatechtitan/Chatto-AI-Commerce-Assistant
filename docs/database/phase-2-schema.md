@@ -1,5 +1,13 @@
 # Phase 2 Schema
 
+## Local live price revision
+
+The additive `20261201000100_local_live_price_revision` migration extends the
+existing variant trigger to cover changes to price and currency. A variant
+update that changes both a catalog field and a live price field advances the
+merchant revision once. Price and currency remain live SQL facts. The shared
+revision lets the Backend reject a reply prepared before either fact changed.
+
 ## P2 DDL review — 2026-11-29
 
 This section records new implementation selections for the owner-authorized P2 work;

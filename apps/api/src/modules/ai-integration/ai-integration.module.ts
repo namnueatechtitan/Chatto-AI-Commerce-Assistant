@@ -1,10 +1,10 @@
 import { Module } from "@nestjs/common";
-import { InternalAiModule } from "../internal-ai/internal-ai.module";
 import { AiIntegrationService } from "./ai-integration.service";
+import { LocalAiAuthorityModule } from "./local-ai-authority.module";
 
 @Module({
-  imports: [InternalAiModule],
+  imports: [LocalAiAuthorityModule],
   providers: [AiIntegrationService],
-  exports: [AiIntegrationService],
+  exports: [AiIntegrationService, LocalAiAuthorityModule],
 })
 export class AiIntegrationModule {}

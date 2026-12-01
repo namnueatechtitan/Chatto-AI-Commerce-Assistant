@@ -9,6 +9,7 @@ import styles from "./onboarding.module.css";
 export default async function OnboardingPage({ searchParams }: { searchParams: Promise<{ merchantId?: string; saved?: string }> }) {
   const { merchantId, saved } = await searchParams;
   const status = await getOnboardingStatus(merchantId);
+  if (!status.merchant && status.memberships.length > 1) redirect("/merchants");
   if (status.complete) redirect(status.merchant ? `/dashboard?merchantId=${status.merchant.id}` : "/dashboard");
   const name = getUserDisplayName(status.user);
   return <OnboardingShell user={status.user} role={status.role}>

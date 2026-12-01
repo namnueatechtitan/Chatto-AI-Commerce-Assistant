@@ -1,7 +1,4 @@
-# P0 preparation only: keep this candidate unstarted.
-# AI is excluded from default startup and its Node application command is blocked.
-# Host processes and explicit Compose overrides are outside this configuration guard.
-# P1 now enforces source-level unavailable boundaries; retain these P0 guards.
+# Local AI and live LINE delivery are independent, explicit opt-ins.
 
 services:
   postgres:
@@ -38,33 +35,27 @@ services:
         condition: service_healthy
 
   ai-service:
-    profiles: ["p0-ai-disabled"]
     image: chatto-ai-service:local
     build:
       context: .
       target: ai-service
     container_name: chatto-ai-service
     restart: "no"
-    # Block the Dockerfile Node CMD even when this service is explicitly selected.
-    command: ["/bin/sh", "-c", "exit 1"]
     environment:
       NODE_ENV: production
       AI_SERVICE_PORT: 5000
       AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN:?Private AI service token required}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Private internal service token required}
       INTERNAL_API_BASE_URL: http://api:4000
-      AI_LLM_PROVIDER: disabled
-      AI_EMBEDDING_PROVIDER: disabled
-      AI_RUNTIME_ENABLED: "false"
+      AI_LLM_PROVIDER: ${AI_LLM_PROVIDER:-ollama}
+      AI_EMBEDDING_PROVIDER: ${AI_EMBEDDING_PROVIDER:-ollama}
+      AI_RUNTIME_ENABLED: ${AI_RUNTIME_ENABLED:-false}
       OLLAMA_BASE_URL: http://host.docker.internal:11434
       OLLAMA_MODEL: qwen3.5:9b
       OLLAMA_EMBEDDING_MODEL: bge-m3
       OLLAMA_EMBEDDING_DIMENSIONS: "1024"
     ports:
       - "127.0.0.1:5000:5000"
-    depends_on:
-      postgres:
-        condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:5000/health"]
       interval: 5s
@@ -84,7 +75,8 @@ services:
       API_PORT: 4000
       AI_SERVICE_BASE_URL: http://ai-service:5000
       AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN:?Private AI service token required}
-      AI_SERVICE_TIMEOUT_MS: ${AI_SERVICE_TIMEOUT_MS:-20000}
+      AI_SERVICE_TIMEOUT_MS: ${AI_SERVICE_TIMEOUT_MS:-32000}
+      AI_RUNTIME_ENABLED: ${AI_RUNTIME_ENABLED:-false}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Private internal service token required}
       DATABASE_URL: ${API_DATABASE_URL:?Restricted API database URL required}
       JWT_SECRET: ${JWT_SECRET:-}
@@ -98,8 +90,8 @@ services:
       LINE_REPLY_TIMEOUT_MS: ${LINE_REPLY_TIMEOUT_MS:-5000}
       LINE_CREDENTIAL_KEYRING: ${LINE_CREDENTIAL_KEYRING:-}
       LINE_CREDENTIAL_ACTIVE_KEY_ID: ${LINE_CREDENTIAL_ACTIVE_KEY_ID:-}
-      LINE_CREDENTIAL_VERIFICATION_ENABLED: "false"
-      LINE_REPLY_ENABLED: "false"
+      LINE_CREDENTIAL_VERIFICATION_ENABLED: ${LINE_CREDENTIAL_VERIFICATION_ENABLED:-false}
+      LINE_REPLY_ENABLED: ${LINE_REPLY_ENABLED:-false}
       SCAFFOLD_501_APPROVED_ROUTES: ${SCAFFOLD_501_APPROVED_ROUTES:-}
     ports:
       - "127.0.0.1:4000:4000"

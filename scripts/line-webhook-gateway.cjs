@@ -12,7 +12,7 @@ const server = http.createServer((request, response) => {
   }
   let bytes = 0;
   const upstream = http.request({ hostname: '127.0.0.1', port: 4000, method: 'POST',
-    path: request.url, headers, timeout: 30000 }, result => {
+    path: request.url, headers, timeout: 60000 }, result => {
     response.writeHead(result.statusCode || 502, {
       'Content-Type': 'application/json', 'Cache-Control': 'no-store',
     });

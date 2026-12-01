@@ -31,10 +31,9 @@ export class RequestBudget {
   private readonly durationMs: number;
   private readonly timer: NodeJS.Timeout;
   readonly stages: Partial<Record<StageName, { latency_ms: number; outcome: StageOutcome }>> = {};
-  constructor(deadlineAtMs?: number) {
-    // Leave at least 1s outside the AI service for transport and API handling.
-    this.durationMs = Math.max(0, Math.min(19000,
-      deadlineAtMs === undefined ? 19000 : deadlineAtMs - Date.now()));
+  constructor(deadlineAtMs?: number, maximumDurationMs = 19000) {
+    this.durationMs = Math.max(0, Math.min(maximumDurationMs,
+      deadlineAtMs === undefined ? maximumDurationMs : deadlineAtMs - Date.now()));
     this.timer = setTimeout(() => this.controller.abort("deadline_exceeded"), this.durationMs);
     if (this.durationMs === 0) this.controller.abort("deadline_exceeded");
   }

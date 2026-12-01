@@ -523,6 +523,65 @@ export const KnowledgeSchema = z.strictObject({
 });
 export type Knowledge = z.infer<typeof KnowledgeSchema>;
 
+// Private LINE QA runtime wire. The full planning/control contract below is
+// reserved for clients that need separately authorized plans and receipts.
+export const LocalQaAuthorizeSchema = z.strictObject({ request_digest: HashSchema });
+export const LocalQaAuthorizationSchema = z.strictObject({ authorized: z.literal(true) });
+export const LocalQaVersionRequestSchema = z.strictObject({});
+const LocalQaKnowledgeVersionSchema = z.string().min(1).max(255);
+export const LocalQaVersionSchema = z.strictObject({
+  merchant_id: UuidSchema,
+  version: LocalQaKnowledgeVersionSchema,
+});
+export const LocalQaSnapshotRequestSchema = z.strictObject({ version: LocalQaKnowledgeVersionSchema });
+export const LocalQaSnapshotSchema = LocalQaVersionSchema.extend({
+  products: z.strictObject({ merchant_id: UuidSchema, products: z.array(ProductSchema).max(1000) }),
+  knowledge_base: z.strictObject({ merchant_id: UuidSchema, knowledge_base: z.array(KnowledgeSchema).max(1000) }),
+}).superRefine((snapshot, ctx) => {
+  const tenant = snapshot.merchant_id;
+  check(ctx, snapshot.products.merchant_id === tenant && snapshot.knowledge_base.merchant_id === tenant &&
+    snapshot.products.products.every(product => product.merchant_id === tenant &&
+      product.variants.every(variant => variant.product_id === product.id)) &&
+    snapshot.knowledge_base.knowledge_base.every(document => document.merchant_id === tenant), "Snapshot tenant mismatch");
+  withinBody(snapshot, ctx);
+});
+export const LocalQaQueryRequestSchema = z.strictObject({ sql: z.string().trim().min(1).max(4000), version: LocalQaKnowledgeVersionSchema });
+const LocalQaColumnSchema = z.string().min(1).max(64).regex(/^[a-z][a-z0-9_]*$/);
+export const LocalQaQuerySchema = z.strictObject({
+  merchant_id: UuidSchema,
+  version: LocalQaKnowledgeVersionSchema,
+  columns: z.array(LocalQaColumnSchema).max(24).refine(unique, "Duplicate columns"),
+  rows: z.array(z.record(LocalQaColumnSchema, z.union([z.string().max(200000), z.number().finite(), z.boolean(), z.null()]))).max(50),
+  truncated: z.boolean(),
+}).superRefine((result, ctx) => {
+  check(ctx, result.rows.every(row => sameSet(Object.keys(row), result.columns)), "Query column mismatch");
+  withinBody(result, ctx);
+});
+export const LocalQaResponseSchema = z.strictObject({
+  schema_version: z.literal("chatto.local.qa.v1"),
+  execution_id: UuidSchema,
+  request_id: z.string().min(1).max(128),
+  merchant_id: UuidSchema,
+  conversation_id: UuidSchema,
+  message_id: UuidSchema,
+  knowledge_version: LocalQaKnowledgeVersionSchema.nullable(),
+  decision: z.enum(["answer", "clarify", "handover"]),
+  route: z.enum(["rag", "sql", "hybrid", "clarify"]),
+  reply: z.strictObject({ text: z.string().trim().min(1).max(4500).refine(wellFormed), confidence: z.union([z.literal(0), z.literal(1)]) }),
+  reason_code: LocalIdSchema,
+  generation: z.strictObject({
+    provider: z.literal("ollama"), model: z.literal("qwen3.5:9b"),
+    latency_ms: z.number().int().min(0).max(3600000), fallback_used: z.boolean(),
+  }),
+  evidence: z.array(z.strictObject({ source_id: z.string().min(1).max(160), quote: z.string().min(1).max(2400).refine(wellFormed) })).max(6),
+}).superRefine((response, ctx) => {
+  const answered = response.decision === "answer";
+  check(ctx, answered === (response.reply.confidence === 1) && answered === (response.evidence.length > 0) &&
+    answered === (response.knowledge_version !== null) &&
+    (!answered || response.route !== "clarify"), "Reply evidence mismatch");
+});
+export type LocalQaResponse = z.infer<typeof LocalQaResponseSchema>;
+
 const OriginalDocumentShapeSchema = z.strictObject({
   "document_id": UuidSchema,
   "merchant_id": UuidSchema,

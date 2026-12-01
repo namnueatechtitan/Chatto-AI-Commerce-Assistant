@@ -6,11 +6,13 @@ Next.js frontend for the public Chatto homepage, merchant authentication, dashbo
 
 ## `apps/api`
 
-NestJS backend for authentication, merchants, RBAC scaffolds, channels, LINE webhook intake, webhook storage, product and knowledge APIs, conversation models, AI settings, handover modules, and the API-to-AI MCP integration service.
+NestJS backend for authentication, merchants, RBAC scaffolds, channels, LINE webhook intake, webhook storage, product and knowledge APIs, conversation models, AI settings, handover modules, and the private LINE-to-local-AI integration.
+
+`src/modules/ai-integration` issues merchant-bound executions and records decisions and delivery state. `src/modules/internal-ai` exports policy-scoped knowledge snapshots and compiles bounded read-only queries using the merchant from the verified execution.
 
 ## `apps/ai-service`
 
-P1 strict unavailable AI boundary. src/app.ts owns ingress validation/authentication and sanitized errors; src/index.ts owns explicit configuration/startup. Generation/embedding facades are unavailable and have no provider transport. Existing deterministic utilities remain dormant for later MCP integration.
+`src/app.ts` owns authenticated local QA ingress, model tag readiness, and request validation. `src/modules/llm/ollama-client.ts` talks to the local model service. `src/modules/qa` owns inference admission, planning, grounding, and evidence validation. `src/modules/retrieval` combines BM25 and BGE-M3 dense results. See [Local AI flow](mcp-phase-2.md).
 
 ## `packages/shared`
 
@@ -106,7 +108,7 @@ The approved local application deployment is recorded in
 `scripts/line-webhook-gateway.cjs` provides a loopback upstream for a webhook-only
 HTTPS tunnel, preserving raw request bytes and excluding other API routes.
 
-## P1 additions and compatibility
+## Historical P1 additions and compatibility
 
 packages/shared/src/ai-contract.ts is the sole runtime wire validator. API and AI ai-contract.types.ts plus AI modules/mcp/schemas.ts re-export shared contracts. API legacy producer aliases stay explicitly separate until P3/P7; AppModule/main.ts require no P1 provider changes. packages/shared/scripts/ai-contract.test.cjs and apps/ai-service/scripts/p1-local-boundary.test.cjs are the new authorized regression paths.
 
@@ -114,7 +116,7 @@ Shared/config build before API/AI/Web. Existing root scripts and Web source/mani
 
 See the [wire amendment](../api-contract/phase-2-draft.md), [current AI boundary](mcp-phase-2.md) and root README for selections, source provenance, tests and pending runtime gates. Earlier deployment records describe their historical workspace and do not enable this candidate.
 
-## P2 database foundations — 2026-11-29
+## Historical P2 database foundations — 2026-11-29
 
 `apps/api/prisma/schema.prisma` preserves the 30 P models and adds
 `MerchantKnowledgeRevision` and `AiExecution` (32 models). The latter has 50 stored

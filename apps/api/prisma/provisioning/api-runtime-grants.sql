@@ -1,7 +1,7 @@
 -- Reviewed existing Phase 2 operations only. Run under the maintenance identity
 -- after the approved role is created. No ownership, future-table, schema CREATE,
 -- migration-history or administrative grants are made here.
--- Apply to the explicitly selected database after all 13 migrations. Refuse unsafe
+-- Apply to the explicitly selected database after all migrations. Refuse unsafe
 -- defaults instead of silently changing other roles or PUBLIC privileges.
 BEGIN;
 DO $$

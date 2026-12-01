@@ -69,56 +69,54 @@ test('webhook storage failures return sanitized 503 instead of logging ORM argum
   await assert.rejects(service.receive(randomUUID(), 'synthetic', Buffer.from('{}')), e => e.getStatus() === 503 && !e.message.includes(privateText));
 });
 
-test('outbound generation and channel evidence survive reservation and final delivery without private provider payloads', async t => {
-  const privateValue = 'synthetic-private-provider-output-' + randomUUID();
-  const scenarios = [
-    { name: 'real Gemini generation', input: { provider: 'gemini', model: 'gemini-3.1-flash-lite', used_external_provider: true, fallback_used: false },
-      expected: { provider: 'gemini', model: 'gemini-3.1-flash-lite', used_external_provider: true, fallback_used: false } },
-    { name: 'Gemini fallback remains distinguishable', input: { provider: 'gemini', model: 'gemini-3.1-flash-lite', used_external_provider: false, fallback_used: true },
-      expected: { provider: 'gemini', model: 'gemini-3.1-flash-lite', used_external_provider: false, fallback_used: true } },
-    { name: 'missing generation is not external-provider proof', input: undefined, expected: null },
-    { name: 'unknown provider text is discarded', input: { provider: privateValue, model: privateValue, used_external_provider: true, fallback_used: false }, expected: null },
-    { name: 'unrecognized model text is discarded', input: { provider: 'gemini', model: privateValue, used_external_provider: false, fallback_used: true },
-      expected: { provider: 'gemini', model: null, used_external_provider: false, fallback_used: true } },
-    { name: 'non-boolean generation claims are not evidence', input: { provider: 'gemini', model: 'gemini-3.1-flash-lite', used_external_provider: 'true', fallback_used: false }, expected: null },
-  ];
-  for (const scenario of scenarios) await t.test(scenario.name, async () => {
-    const job = { merchantId: randomUUID(), channelId: randomUUID(), customerId: randomUUID(), conversationId: randomUUID(),
-      messageId: randomUUID(), eventId: 'line_' + randomBytes(32).toString('hex'), revision: 7 };
-    const epoch = new Date(); job.activationEpoch = epoch.toISOString();
-    const event = { id: randomUUID(), rawPayload: { revision: job.revision, phase: 'received' } };
-    const inbound = { id: job.messageId, content: 'Synthetic customer message', metadata: { line: { sourceWebhookEventId: job.eventId } } };
-    const writes = [], providerCalls = [], failures = [];
-    const db = {
-      aiSetting: { findFirst: async () => ({ aiActivatedAt: epoch }) },
-      lineWebhookEvent: { findFirst: async () => event, update: async ({ data }) => Object.assign(event, data) },
-      message: { findFirst: async () => inbound,
-        create: async ({ data }) => { writes.push(structuredClone(data.metadata)); return { ...data, id: randomUUID() }; },
-        update: async ({ data }) => { writes.push(structuredClone(data.metadata)); return data; } },
-      conversation: { update: async () => ({}) },
-    };
-    const channel = { id: job.channelId, merchantId: job.merchantId, credentialRevision: job.revision };
-    const runtime = { locked: async (context, action) => { assert.equal(context.merchantId, job.merchantId); return action(db, channel); },
-      accessToken: resolved => { assert.equal(resolved.id, job.channelId); return 'synthetic-resolved-channel-token'; } };
-    const ai = { chat: async request => {
-      assert.equal(request.merchant_id, job.merchantId); assert.equal(request.conversation_id, job.conversationId);
-      return { request_id: job.eventId, merchant_id: job.merchantId, conversation_id: job.conversationId, reply: { text: 'Synthetic reply' },
-        ...(scenario.input ? { generation: { ...scenario.input, fallback_reason: privateValue, debug: privateValue, access_token: privateValue } } : {}),
-        debug: { llm: { error: privateValue } } };
-    } };
-    const provider = { reply: async (...args) => { providerCalls.push(args); assert.equal(writes[0].line.delivery, 'reserved');
-      return { outcome: 'delivered', statusCode: 200 }; } };
-    const service = new LineWebhooksService({ lineWebhookEvent: { updateMany: async () => { failures.push(true); } } }, runtime, ai, provider);
-    await service.respond(job, { timestamp: Date.now(), replyToken: 'synthetic-reply-token' });
-    assert.equal(failures.length, 0); assert.equal(providerCalls.length, 1); assert.equal(writes.length, 2);
-    assert.equal(providerCalls[0][0], 'synthetic-resolved-channel-token');
-    for (const metadata of writes) {
-      assert.deepEqual(metadata.ai, { requestId: job.eventId, generation: scenario.expected });
-      assert.equal(metadata.line.sourceWebhookEventId, job.eventId); assert.equal(metadata.line.channelId, job.channelId);
-      assert.equal(metadata.line.credentialRevision, job.revision); assert.ok(!JSON.stringify(metadata).includes(privateValue));
-      assert.ok(!JSON.stringify(metadata).includes('synthetic-reply-token')); assert.ok(!JSON.stringify(metadata).includes('synthetic-resolved-channel-token'));
+test('LINE saves local inference and channel metadata without tokens or evidence quotes', async t => {
+  const previous = { AI_RUNTIME_ENABLED: process.env.AI_RUNTIME_ENABLED, LINE_REPLY_ENABLED: process.env.LINE_REPLY_ENABLED };
+  Object.assign(process.env, { AI_RUNTIME_ENABLED: 'true', LINE_REPLY_ENABLED: 'true' });
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
-    assert.equal(writes[0].line.delivery, 'reserved'); assert.equal(writes[1].line.delivery, 'delivered'); assert.equal(writes[1].line.statusCode, 200);
-    assert.equal(event.rawPayload.phase, 'delivered');
   });
+  const epoch = new Date();
+  const job = { merchantId: randomUUID(), channelId: randomUUID(), customerId: randomUUID(), conversationId: randomUUID(),
+    messageId: randomUUID(), eventId: 'line_' + randomBytes(32).toString('hex'), revision: 7, activationEpoch: epoch.toISOString() };
+  const event = { id: randomUUID(), rawPayload: { revision: job.revision, phase: 'received' } };
+  const inbound = { id: job.messageId, content: 'Synthetic question', metadata: { line: { sourceWebhookEventId: job.eventId } } };
+  const writes = [], deliveryStates = [], failures = [];
+  const db = {
+    aiSetting: { findFirst: async () => ({ aiActivatedAt: epoch }) },
+    lineWebhookEvent: { findFirst: async () => event, update: async ({ data }) => Object.assign(event, data) },
+    message: { findFirst: async () => inbound,
+      create: async ({ data }) => { writes.push(data.metadata); return { ...data, id: randomUUID() }; },
+      update: async ({ data }) => { writes.push(data.metadata); return data; } },
+    conversation: { update: async () => ({}) },
+  };
+  const channel = { id: job.channelId, merchantId: job.merchantId };
+  const runtime = { locked: async (scope, action) => { assert.equal(scope, job); return action(db, channel); },
+    accessToken: resolved => { assert.equal(resolved, channel); return 'synthetic-oauth-token'; } };
+  const generation = { provider: 'ollama', model: 'qwen3.5:9b', latency_ms: 75, fallback_used: false };
+  const result = { request_id: job.eventId, execution_id: randomUUID(), decision: 'answer', route: 'rag',
+    reply: { text: 'Synthetic reply' }, generation, evidence: [{ source_id: randomUUID(), quote: 'Synthetic source quote' }] };
+  const ai = { chat: async request => { assert.equal(request, job); return result; } };
+  const provider = { reply: async (token, replyToken, text) => {
+    assert.deepEqual([token, replyToken, text], ['synthetic-oauth-token', 'synthetic-reply-token', result.reply.text]);
+    assert.equal(writes[0].line.delivery, 'reserved');
+    return { outcome: 'delivered', statusCode: 200 };
+  } };
+  const authority = { reserve: async (_db, scope, value) => scope === job && value === result, deliverable: async () => true,
+    delivery: async (_db, id, state) => { assert.equal(id, result.execution_id); deliveryStates.push(state); },
+    fail: async () => { failures.push(true); } };
+  const service = new LineWebhooksService({ lineWebhookEvent: { updateMany: async () => { failures.push(true); } } }, runtime, ai, provider, authority);
+  await service.respond(job, { replyToken: 'synthetic-reply-token' });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(deliveryStates, ['sending', 'delivered']);
+  assert.equal(writes.length, 2);
+  for (const metadata of writes) {
+    assert.deepEqual(metadata.ai, { requestId: job.eventId, executionId: result.execution_id, decision: 'answer', route: 'rag', generation });
+    assert.equal(metadata.line.channelId, job.channelId);
+    assert.equal(metadata.line.credentialRevision, job.revision);
+    assert.doesNotMatch(JSON.stringify(metadata), /synthetic-(oauth|reply)-token|Synthetic source quote/);
+  }
+  assert.equal(writes[1].line.delivery, 'delivered');
+  assert.equal(event.rawPayload.phase, 'delivered');
 });

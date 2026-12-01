@@ -6,7 +6,7 @@ const {MerchantAiSettingsGuard}=require('../dist/modules/merchant-ai-settings/me
 const {DEFAULT_MERCHANT_AI_SETTINGS:D}=require('../dist/modules/merchant-ai-settings/merchant-ai-settings.types');
 const {StoreInformationService}=require('../dist/modules/store-information/store-information.service');
 const {AuthSessionService,hashToken}=require('../dist/auth/auth-session.service');
-const {AiIntegrationService}=require('../dist/modules/ai-integration/ai-integration.service');
+const {LocalAiAuthorityService}=require('../dist/modules/ai-integration/local-ai-authority.service');
 
 function fixture(){
  const a=randomUUID(),b=randomUUID(),ua=randomUUID(),ub=randomUUID(),tokenA='a'.repeat(43),tokenB='b'.repeat(43);
@@ -76,27 +76,38 @@ test('real Nest GET/PATCH enforce session, Origin, membership and DTO validation
   f.setRole('Staff');assert.equal((await request(route,{assistantName:'Not owner'})).status,403);
  }finally{await app.close();}
 });
-test('trusted runtime selects fresh A/B database settings and gates context access before AI transport',async t=>{
+test('trusted runtime binds current A/B settings and retrieval policy to each execution',async()=>{
  const f=fixture();await f.settings.update(f.ua,f.a,{assistantName:'A',tone:'friendly',capabilities:{...D.capabilities,showPromotions:false},rules:[{text:'Rule A'}]});
  await f.settings.update(f.ub,f.b,{assistantName:'B',tone:'professional',rules:[{text:'Rule B'}]});
- const calls=[],exports=[];
- const internal={exportMerchantSettings:async id=>{const p=await f.settings.getSettingsForMerchant(id);return{merchant_id:id,store_name:id,bot_name:p.assistantName,default_language:p.language,ai_tone:p.tone,rules:p.rules.map(r=>r.text),ai_profile:p,enabled_features:{}};},
-  exportProducts:async id=>{exports.push(['products',id]);return{merchant_id:id,products:[]};},exportKnowledgeBase:async id=>{exports.push(['faq',id]);return{merchant_id:id,knowledge_base:[]};},exportVectorDocuments:async id=>{exports.push(['vectors',id]);return[];},exportConversationHistory:async id=>{exports.push(['history',id]);return[];}};
- const oldFetch=global.fetch,oldToken=process.env.AI_SERVICE_TOKEN;process.env.AI_SERVICE_TOKEN='synthetic-test-service-token-with-enough-entropy-0123456789';
- global.fetch=async(_url,init)=>{const r=JSON.parse(init.body);calls.push(r);return new Response(JSON.stringify({request_id:r.request_id,merchant_id:r.merchant_id,conversation_id:r.conversation_id,reply:{text:'Synthetic'},handover_required:false}));};
- t.after(()=>{global.fetch=oldFetch;if(oldToken===undefined)delete process.env.AI_SERVICE_TOKEN;else process.env.AI_SERVICE_TOKEN=oldToken;});
- const service=new AiIntegrationService(internal),request=id=>({request_id:randomUUID(),merchant_id:id,channel:'line',conversation_id:randomUUID(),customer:{id:randomUUID()},message:{id:randomUUID(),text:'hello',timestamp:new Date().toISOString()}});
- await service.chat(request(f.a));assert.equal(exports.length,0);assert.equal(calls[0].ai_context.merchant_settings.ai_profile.rules[0].text,'Rule A');assert.equal(calls[0].ai_context.vector_sync_allowed,false);
- await service.chat(request(f.b));assert.ok(exports.every(([,id])=>id===f.b));assert.equal(calls[1].ai_context.merchant_settings.ai_profile.rules[0].text,'Rule B');
- await f.settings.update(f.ub,f.b,{capabilities:{...D.capabilities,answerFaq:false}});exports.length=0;await service.chat(request(f.b));assert.deepEqual(exports.map(([name])=>name),['products']);
- assert.equal(calls[2].ai_context.merchant_settings.ai_profile.capabilities.answerFaq,false);
+ const epoch=new Date(),histories=[];
+ let revision=1n;
+ async function request(merchantId,text='hello'){
+  const job={merchantId,eventId:randomUUID(),channelId:randomUUID(),conversationId:randomUUID(),customerId:randomUUID(),messageId:randomUUID(),revision:1,activationEpoch:epoch.toISOString()};
+  const tx={...f.db,
+   merchant:{findFirst:async({where})=>{assert.equal(where.id,merchantId);return{shopName:'Test store',aiPolicyRevision:revision};}},
+   aiSetting:{...f.db.aiSetting,findFirst:async({where})=>{assert.equal(where.merchantId,merchantId);return{aiActivatedAt:epoch};}},
+   message:{findFirst:async({where})=>{assert.equal(where.merchantId,merchantId);return{content:text,createdAt:epoch,metadata:{line:{sourceWebhookEventId:job.eventId}}};},
+    findMany:async({where})=>{histories.push(where.merchantId);assert.equal(where.conversationId,job.conversationId);return[];}},
+   lineWebhookEvent:{findFirst:async()=>({id:randomUUID()})},
+   aiExecution:{create:async({data})=>assert.equal(data.merchantId,merchantId),update:async()=>({})},
+  };
+  const authority=new LocalAiAuthorityService({$transaction:work=>work(tx)},f.settings);
+  return(await authority.issue(job,new Date(Date.now()+20000))).request;
+ }
+ const a=await request(f.a);assert.equal(a.ai_context.merchant_settings.ai_profile.rules[0].text,'Rule A');assert.equal(a.ai_context.vector_sync_allowed,false);
+ assert.deepEqual(a.policy.allowed_operations,['execution.checkpoint']);assert.deepEqual(histories,[]);
+ const b=await request(f.b);assert.equal(b.ai_context.merchant_settings.ai_profile.rules[0].text,'Rule B');
+ assert.equal(b.policy.allows_knowledge_evidence,true);assert.deepEqual(histories,[f.b]);
+ await f.settings.update(f.ub,f.b,{capabilities:{...D.capabilities,answerFaq:false}});revision++;
+ const reduced=await request(f.b);
+ assert.notEqual(reduced.policy.identity,b.policy.identity);assert.equal(reduced.policy.allows_knowledge_evidence,false);assert.equal(reduced.policy.allows_product_evidence,true);
  for(const disabled of ['showPrices','checkStock','showPromotions']){
-  await f.settings.update(f.ub,f.b,{capabilities:{...D.capabilities,[disabled]:false}});exports.length=0;
-  await service.chat(request(f.b));assert.deepEqual(exports,[],disabled+' must withhold untyped facts before data access');
+  await f.settings.update(f.ub,f.b,{capabilities:{...D.capabilities,[disabled]:false}});revision++;
+  assert.deepEqual((await request(f.b)).policy.allowed_operations,['execution.checkpoint'],disabled);
  }
  for(const [disabled,text] of [['recommendProducts','recommend products'],['compareProducts','compare products'],['recommendRelatedProducts','similar products']]){
-  await f.settings.update(f.ub,f.b,{capabilities:{...D.capabilities,[disabled]:false}});exports.length=0;
-  await service.chat({...request(f.b),message:{...request(f.b).message,text}});
-  assert.deepEqual(exports,[]);assert.equal(calls.at(-1).ai_context.policy_denied,true);
+  await f.settings.update(f.ub,f.b,{capabilities:{...D.capabilities,[disabled]:false}});revision++;
+  const blocked=await request(f.b,text);
+  assert.deepEqual(blocked.policy.allowed_operations,['execution.checkpoint']);assert.equal(blocked.ai_context.policy_denied,true);
  }
 });

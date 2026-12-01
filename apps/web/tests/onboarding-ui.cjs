@@ -266,8 +266,10 @@ async function ready(check, label, ms = 15000) {
   await fill("[id^=question-]:not([id='question-"+faqs[0].id+"'])",'Incomplete optional FAQ');
   await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent==='ข้ามไปก่อน').click();true");
   await ready(()=>evaluate("location.pathname==='/onboarding'"),'existing store update');assert.equal(merchant.description,'Changed business description');assert.equal(faqs.length,1);
-  await goto("/dashboard", "Dashboard");
+  await goto("/dashboard", "ยินดีต้อนรับกลับมา");
   assert.equal(await evaluate("location.pathname"), "/dashboard", "existing dashboard remains available to store members");
+  await evaluate("(()=>{const link=document.querySelector('a[href=\"/merchants\"]');link.closest('details').open=true;link.click();return true;})()");
+  await ready(() => evaluate("location.pathname === '/merchants' && Boolean(document.querySelector('a[href=\"/merchants/new\"]'))"), "dashboard links to shop management");
   } else { readiness.store = true; }
   // Step 3 still advances via the authoritative checklist to the existing Step 4 route.
   await goto(`/onboarding?merchantId=${merchant.id}`, "50%");
@@ -537,7 +539,9 @@ async function ready(check, label, ms = 15000) {
       assert.deepEqual(lineCurrent, failedMetadata, 'Deferred read performs no fixture mutation');
       assert.ok(await evaluate("document.body.innerText.includes('ตรวจสอบข้อมูล LINE ไม่สำเร็จ') && ![...document.querySelectorAll('a')].some(e => e.textContent === 'ต่อไป')"), 'Late CONNECTED snapshot cannot replace confirmed ERROR metadata');
       assert.equal(await evaluate(`document.querySelector(${JSON.stringify(copySelector)}).disabled`), true, 'Late read cannot re-enable Copy after provider rejection');
-      assert.equal(await evaluate("document.querySelector('#line-webhook-url').textContent"), stableUrl);
+      if (process.env.LINE_PUBLIC_WEBHOOK_URL) {
+        assert.equal(await evaluate("document.querySelector('#line-webhook-url').textContent"), stableUrl);
+      }
     }
   }
   await captureLineState('line-provider-failed.png');
@@ -588,9 +592,15 @@ async function ready(check, label, ms = 15000) {
   console.log("PASS approved Login layout and Google/LINE OAuth form destinations unchanged.");
   await signIn();
   await goto(`/onboarding?merchantId=${merchant.id}`, "83%");
+  await goto('/merchants','เลือกร้านค้า');
+  assert.equal(await evaluate("document.querySelectorAll('main li').length"),1,'one merchant can open the shop list and create another');
+  assert.equal(await evaluate("document.querySelector('a[href=\"/merchants/new\"]').textContent"),'สร้างร้านค้า');
   await goto(`/merchants/${merchant.id}`,'บทบาทของคุณ: Owner');assert.equal(await evaluate("document.querySelector('h1').textContent"),merchant.shopName);
   await goto('/merchants/new','สร้างร้านค้า');await fill('#shopName','Additional validation store');await evaluate("document.querySelector('form').requestSubmit();true");
   await ready(()=>evaluate("document.querySelector('h1')?.textContent==='Additional validation store'"),'legacy additional store creation');
+  await goto('/onboarding','เลือกร้านค้า');
+  assert.equal(await evaluate("location.pathname"),'/merchants','login with multiple memberships opens shop selection');
+  assert.equal(await evaluate("document.querySelectorAll('main li').length"),2,'shop selection shows both memberships');
   await goto('/onboarding/store','เลือกร้านที่ต้องการแก้ไข');assert.equal(await evaluate("document.querySelectorAll('form').length"),0,'multiple stores do not silently choose a form');
   await goto(`/onboarding/store?merchantId=${merchant.id}`,'ข้อมูลพื้นฐานร้าน');assert.equal(await evaluate("document.querySelector('#shopName').value"),merchant.shopName);
   console.log("PASS names, avatar fallback, step locks, store creation, refetch, refresh, completion routing, API retry, logout/relogin and anonymous redirect (isolated API fixture).");

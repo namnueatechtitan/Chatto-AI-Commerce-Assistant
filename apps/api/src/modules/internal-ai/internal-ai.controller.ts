@@ -1,63 +1,72 @@
 import {
-  Body,
-  Controller,
-  Get,
-  Header,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  Query,
-  UseGuards,
+  BadRequestException, Body, ConflictException, Controller, ForbiddenException, Header, Headers,
+  HttpCode, Post, ServiceUnavailableException,
 } from "@nestjs/common";
-import { InternalServiceGuard } from "../../auth/internal-service.guard";
-import { InternalAiService } from "./internal-ai.service";
-import { VectorDocumentSyncDto } from "./vector-sync.dto";
+import type { IncomingHttpHeaders } from "node:http";
+import {
+  LocalQaAuthorizationSchema, LocalQaAuthorizeSchema, LocalQaQueryRequestSchema, LocalQaQuerySchema,
+  LocalQaSnapshotRequestSchema, LocalQaSnapshotSchema, LocalQaVersionRequestSchema, LocalQaVersionSchema,
+} from "@chatto/shared/ai-contract";
+import { LocalAiAuthorityService } from "../ai-integration/local-ai-authority.service";
+import { LocalKnowledgeService } from "./local-knowledge.service";
+import { ReadonlyQueryService } from "./readonly-query.service";
 
-@Controller("internal/ai")
-@UseGuards(InternalServiceGuard)
+@Controller("internal/ai/local")
 export class InternalAiController {
-  constructor(private readonly internalAiService: InternalAiService) {}
+  constructor(
+    private readonly authority: LocalAiAuthorityService,
+    private readonly knowledge: LocalKnowledgeService,
+    private readonly queries: ReadonlyQueryService,
+  ) {}
 
-  @Get("products/export")
+  @Post("authorize")
+  @HttpCode(200)
   @Header("Cache-Control", "private, no-store")
-  async exportProducts(
-    @Query("merchant_id", ParseUUIDPipe) merchantId: string,
-  ) {
-    return this.internalAiService.exportProducts(merchantId);
+  async authorize(@Headers() headers: IncomingHttpHeaders, @Body() body: unknown) {
+    const execution = await this.authority.require(headers, "execution.checkpoint");
+    const request = LocalQaAuthorizeSchema.safeParse(body);
+    if (!request.success) throw new BadRequestException("INVALID_REQUEST");
+    if (request.data.request_digest !== execution.requestDigest) throw new ForbiddenException("SCOPE_FORBIDDEN");
+    return LocalQaAuthorizationSchema.parse({ authorized: true });
   }
 
-  @Get("knowledge-base/export")
+  @Post("version")
+  @HttpCode(200)
   @Header("Cache-Control", "private, no-store")
-  async exportKnowledgeBase(
-    @Query("merchant_id", ParseUUIDPipe) merchantId: string,
-  ) {
-    return this.internalAiService.exportKnowledgeBase(merchantId);
+  async version(@Headers() headers: IncomingHttpHeaders, @Body() body: unknown) {
+    const execution = await this.authority.require(headers, "knowledge.version");
+    if (!LocalQaVersionRequestSchema.safeParse(body ?? {}).success) throw new BadRequestException("INVALID_REQUEST");
+    const result = LocalQaVersionSchema.safeParse(await this.knowledge.version(execution));
+    await this.authority.require(headers, "knowledge.version");
+    if (!result.success) throw new ServiceUnavailableException("DEPENDENCY_UNAVAILABLE");
+    return result.data;
   }
 
-  @Get("vector-documents/export")
+  @Post("snapshot")
+  @HttpCode(200)
   @Header("Cache-Control", "private, no-store")
-  async exportVectorDocuments(
-    @Query("merchant_id", ParseUUIDPipe) merchantId: string,
-  ) {
-    return this.internalAiService.exportVectorDocuments(merchantId);
+  async snapshot(@Headers() headers: IncomingHttpHeaders, @Body() body: unknown) {
+    const execution = await this.authority.require(headers, "knowledge.snapshot");
+    const request = LocalQaSnapshotRequestSchema.safeParse(body);
+    if (!request.success) throw new BadRequestException("INVALID_REQUEST");
+    const result = LocalQaSnapshotSchema.safeParse(await this.knowledge.snapshot(execution, request.data.version));
+    if (!result.success) throw new ServiceUnavailableException("DEPENDENCY_UNAVAILABLE");
+    if ((await this.knowledge.version(execution)).version !== result.data.version) throw new ConflictException("STALE_KNOWLEDGE");
+    await this.authority.require(headers, "knowledge.snapshot");
+    return result.data;
   }
 
-  @Post("vector-documents/sync")
+  @Post("query")
+  @HttpCode(200)
   @Header("Cache-Control", "private, no-store")
-  async syncVectorDocuments(
-    @Body() body: VectorDocumentSyncDto,
-  ) {
-    return this.internalAiService.syncVectorDocuments(
-      body.merchant_id,
-      body.documents,
-    );
-  }
-
-  @Get("merchant-settings/:merchantId")
-  @Header("Cache-Control", "private, no-store")
-  async exportMerchantSettings(
-    @Param("merchantId", ParseUUIDPipe) merchantId: string,
-  ) {
-    return this.internalAiService.exportMerchantSettings(merchantId);
+  async query(@Headers() headers: IncomingHttpHeaders, @Body() body: unknown) {
+    const execution = await this.authority.require(headers, "knowledge.query");
+    const request = LocalQaQueryRequestSchema.safeParse(body);
+    if (!request.success) throw new BadRequestException("INVALID_REQUEST");
+    const result = LocalQaQuerySchema.safeParse(await this.queries.query(execution, request.data.version, request.data.sql));
+    if (!result.success) throw new ServiceUnavailableException("DEPENDENCY_UNAVAILABLE");
+    if ((await this.knowledge.version(execution)).version !== result.data.version) throw new ConflictException("STALE_KNOWLEDGE");
+    await this.authority.require(headers, "knowledge.query");
+    return result.data;
   }
 }

@@ -2,7 +2,12 @@ import express, { type ErrorRequestHandler, type Request, type Response } from "
 import { ChatRequestSchema, ErrorSchema, TransportHeadersSchema, CONTRACT_VERSION, MAX_BODY_BYTES, type ContractError } from "@chatto/shared/ai-contract";
 import { hasValidServiceToken } from "./service-auth";
 import { productionServiceCredentialsValid } from "./service-token-policy";
-import { assertLocalOnlyConfiguration } from "./modules/llm";
+import { assertLocalOnlyConfiguration, localRuntimeEnabled } from "./modules/llm";
+import { OllamaClient } from "./modules/llm/ollama-client";
+import { operationControl, RequestBudget } from "./request-budget";
+import { QaAdmission, QaCapacityExceeded } from "./modules/qa/admission";
+import { HttpKnowledgeBackend } from "./modules/qa/backend";
+import { QaEngine } from "./modules/qa/engine";
 
 type ErrorCode = ContractError["error"]["code"];
 function fail(response: Response, status: number, code: ErrorCode): void {
@@ -10,14 +15,20 @@ function fail(response: Response, status: number, code: ErrorCode): void {
     code, request_id: null, execution_id: null, retryable: false,
   } }));
 }
-// No pipeline, model transport, SDK registry or Backend client is imported here.
 export function createApp(): express.Express {
   assertLocalOnlyConfiguration();
   const app = express();
+  const runtimeEnabled = localRuntimeEnabled();
+  const ollama = runtimeEnabled ? new OllamaClient() : undefined;
+  const engine = ollama ? new QaEngine(ollama) : undefined;
+  const admission = new QaAdmission();
+  let modelReadinessUntil = 0;
   app.disable("x-powered-by");
   app.get("/health", (_request, response) => {
     response.setHeader("Cache-Control", "no-store");
-    response.json({ status: "ok", ready: false, execution_enabled: false });
+    const enabled = runtimeEnabled && Boolean(process.env.AI_SERVICE_TOKEN?.trim() && process.env.INTERNAL_SERVICE_TOKEN?.trim()) &&
+      productionServiceCredentialsValid();
+    response.json({ status: "ok", ready: enabled && modelReadinessUntil > Date.now(), execution_enabled: enabled });
   });
   app.use((request, response, next) => {
     response.setHeader("Cache-Control", "private, no-store");
@@ -31,7 +42,19 @@ export function createApp(): express.Express {
     next();
   });
   app.use(express.json({ limit: MAX_BODY_BYTES, strict: true, inflate: false }));
-  const chat = (request: Request, response: Response): void => {
+  app.get("/readiness", async (_request, response) => {
+    if (!ollama || !process.env.INTERNAL_SERVICE_TOKEN?.trim()) {
+      fail(response, 503, "DEPENDENCY_UNAVAILABLE"); return;
+    }
+    const probe = operationControl(1500);
+    try {
+      const ready = await ollama.hasRequiredModels(probe.signal).catch(() => false);
+      modelReadinessUntil = ready ? Date.now() + 15000 : 0;
+      if (ready) response.json({ status: "ok", ready: true, execution_enabled: true });
+      else fail(response, 503, "MODEL_UNAVAILABLE");
+    } finally { probe.dispose(); }
+  });
+  const chat = async (request: Request, response: Response): Promise<void> => {
     const raw: unknown = request.body;
     if (typeof raw !== "object" || raw === null || !("schema_version" in raw) || raw.schema_version !== CONTRACT_VERSION) {
       fail(response, 400, "CONTRACT_UNSUPPORTED"); return;
@@ -47,10 +70,32 @@ export function createApp(): express.Express {
       h["x-ai-execution-id"] !== input.execution.id || h["x-ai-owner-fence"] !== owner.owner_fence || h["x-ai-worker-id"] !== owner.worker_id) {
       fail(response, 403, "SCOPE_FORBIDDEN"); return;
     }
-    // Shape/equality does not authenticate the capability. P3?P5 remain unavailable.
-    fail(response, 503, "DEPENDENCY_UNAVAILABLE");
+    if (request.path !== "/local/chat" || !engine || input.response_class !== "merchant_qa" ||
+      !process.env.INTERNAL_SERVICE_TOKEN?.trim()) {
+      fail(response, 503, "DEPENDENCY_UNAVAILABLE"); return;
+    }
+    const budget = new RequestBudget(input.execution.deadline_at_ms, 30000);
+    let release: (() => void) | undefined;
+    const disconnected = () => { if (!response.writableEnded) budget.cancel(); };
+    response.once("close", disconnected);
+    try {
+      release = await admission.acquire(budget.signal);
+      budget.signal.throwIfAborted();
+      const backend = new HttpKnowledgeBackend(input, h);
+      await backend.authorize(budget.signal);
+      const result = await engine.answer(input, backend, budget);
+      if (!response.destroyed) response.json(result);
+    } catch (error) {
+      const code = error instanceof QaCapacityExceeded ? "CAPACITY_EXCEEDED"
+        : budget.signal.aborted ? "DEADLINE_EXCEEDED" : "DEPENDENCY_UNAVAILABLE";
+      if (!response.destroyed) fail(response, 503, code);
+    } finally {
+      response.removeListener("close", disconnected);
+      budget.dispose();
+      release?.();
+    }
   };
-  app.post(["/mcp/chat", "/ai/chat", "/mock-reply"], chat);
+  app.post(["/local/chat", "/mcp/chat", "/ai/chat", "/mock-reply"], chat);
   app.use((_request, response) => fail(response, 503, "DEPENDENCY_UNAVAILABLE"));
   const errors: ErrorRequestHandler = (_error, _request, response, _next) => {
     fail(response, 400, "INVALID_REQUEST");

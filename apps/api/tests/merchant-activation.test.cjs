@@ -103,7 +103,10 @@ test('real Nest endpoints enforce sessions, Owner scope, origin, UUID and empty 
   }finally{await app.close();}
 });
 
-for(const scenario of ['disabled before AI','pause during AI','pause and resume during AI','pause before delivery','enabled'])test('webhook response gate: '+scenario,async()=>{
+for(const scenario of ['runtime disabled','disabled before AI','pause during AI','pause and resume during AI','pause before delivery','enabled'])test('webhook response gate: '+scenario,async t=>{
+  const oldRuntime=process.env.AI_RUNTIME_ENABLED,oldLine=process.env.LINE_REPLY_ENABLED;
+  process.env.AI_RUNTIME_ENABLED=scenario==='runtime disabled'?'false':'true';process.env.LINE_REPLY_ENABLED='true';
+  t.after(()=>{for(const [key,value]of Object.entries({AI_RUNTIME_ENABLED:oldRuntime,LINE_REPLY_ENABLED:oldLine})){if(value===undefined)delete process.env[key];else process.env[key]=value;}});
   const epoch=new Date();const job={merchantId:randomUUID(),channelId:randomUUID(),customerId:randomUUID(),conversationId:randomUUID(),messageId:randomUUID(),eventId:randomUUID(),revision:2,activationEpoch:epoch.toISOString()};
   const event={id:randomUUID(),rawPayload:{revision:2,phase:'received'}},inbound={content:'hello',metadata:{line:{sourceWebhookEventId:job.eventId}}};
   let enabled=scenario!=='disabled before AI',aiCalls=0,replies=0,reserved=0,activeEpoch=epoch;
@@ -111,9 +114,15 @@ for(const scenario of ['disabled before AI','pause during AI','pause and resume 
     lineWebhookEvent:{findFirst:async()=>event,update:async({data})=>Object.assign(event,data)},
     message:{findFirst:async()=>inbound,create:async({data})=>{reserved++;if(scenario==='pause before delivery')enabled=false;return{...data,id:randomUUID()};},update:async()=>({})},conversation:{update:async()=>({})}};
   const runtime={locked:async(_job,action)=>action(db,{id:job.channelId}),accessToken:()=>{assert.equal(enabled,true);return 'synthetic';}};
-  const ai={chat:async request=>{aiCalls++;if(scenario==='pause during AI')enabled=false;if(scenario==='pause and resume during AI')activeEpoch=new Date(epoch.getTime()+1);return{request_id:request.request_id,merchant_id:job.merchantId,conversation_id:job.conversationId,reply:{text:'reply'}};}};
-  const service=new LineWebhooksService({lineWebhookEvent:{updateMany:async()=>{throw Error('Unexpected failure');}}},runtime,ai,{reply:async()=>{replies++;return{outcome:'delivered',statusCode:200};}});
+  const executionId=randomUUID(),delivery=[],closed=[];
+  const ai={chat:async input=>{assert.equal(input,job);aiCalls++;if(scenario==='pause during AI')enabled=false;if(scenario==='pause and resume during AI')activeEpoch=new Date(epoch.getTime()+1);return{request_id:job.eventId,execution_id:executionId,decision:'answer',route:'rag',reply:{text:'reply'}};}};
+  const authority={reserve:async(_db,scope,result)=>{assert.equal(scope,job);assert.equal(result.execution_id,executionId);return true;},
+    deliverable:async()=>true,delivery:async(_db,id,state)=>{assert.equal(id,executionId);delivery.push(state);},
+    fail:async(merchantId,eventId,transaction,state)=>{assert.equal(merchantId,job.merchantId);assert.equal(eventId,job.eventId);assert.equal(transaction,db);closed.push(state);}};
+  const service=new LineWebhooksService({lineWebhookEvent:{updateMany:async()=>{throw Error('Unexpected failure');}}},runtime,ai,{reply:async()=>{replies++;return{outcome:'delivered',statusCode:200};}},authority);
   await service.respond(job,{timestamp:Date.now(),replyToken:'synthetic'});
-  assert.equal(aiCalls,scenario==='disabled before AI'?0:1);assert.equal(replies,scenario==='enabled'?1:0);assert.equal(reserved,['enabled','pause before delivery'].includes(scenario)?1:0);
+  assert.equal(aiCalls,['runtime disabled','disabled before AI'].includes(scenario)?0:1);assert.equal(replies,scenario==='enabled'?1:0);assert.equal(reserved,['enabled','pause before delivery'].includes(scenario)?1:0);
+  assert.deepEqual(delivery,scenario==='enabled'?['sending','delivered']:scenario==='pause before delivery'?['suppressed']:[]);
+  assert.deepEqual(closed,['pause during AI','pause and resume during AI'].includes(scenario)?['suppressed']:[]);
   assert.equal(event.rawPayload.phase,scenario==='enabled'?'delivered':'ai_disabled');
 });

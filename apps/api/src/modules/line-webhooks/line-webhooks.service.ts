@@ -3,8 +3,7 @@ import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
 import { AiIntegrationService } from "../ai-integration/ai-integration.service";
-import type { AiChatResponse } from "../ai-integration/ai-contract.types";
-import { buildAiChatRequest } from "../ai-integration/ai-chat-request.mapper";
+import { LocalAiAuthorityService } from "../ai-integration/local-ai-authority.service";
 import { LineProviderAdapter } from "../merchant-line/line-provider.adapter";
 import { LineChannelRuntimeService, TrustedLineChannel } from "./line-channel-runtime.service";
 import { activeAiEpoch } from "../merchant-activation/activation-readiness";
@@ -28,7 +27,8 @@ export function scopedLineEventId(channelId: string, event: LineWebhookEvent): s
 @Injectable()
 export class LineWebhooksService {
   constructor(private readonly prisma: PrismaService, private readonly runtime: LineChannelRuntimeService,
-    private readonly ai: AiIntegrationService, private readonly provider: LineProviderAdapter) {}
+    private readonly ai: AiIntegrationService, private readonly provider: LineProviderAdapter,
+    private readonly authority: LocalAiAuthorityService) {}
 
   // Retire the global-secret/default-merchant route; preserve historical rows.
   async handleWebhook(..._legacy: unknown[]): Promise<LineWebhookHandleResult> {
@@ -79,7 +79,7 @@ export class LineWebhooksService {
     if (event.type !== "message" || event.source.type !== "user") return false;
     const message = event.message as { type?: unknown; id?: unknown; text?: unknown } | undefined;
     return Boolean(message?.type === "text" && typeof message.id === "string" && message.id.length > 0 && message.id.length <= 255 &&
-      typeof message.text === "string" && message.text.length <= 10000 && typeof event.replyToken === "string" &&
+      typeof message.text === "string" && message.text.trim().length > 0 && message.text.length <= 10000 && typeof event.replyToken === "string" &&
       event.replyToken.length > 0 && event.replyToken.length <= 255 && typeof event.source.userId === "string" &&
       event.source.userId.length > 0 && event.source.userId.length <= 255 && event.mode !== "standby");
   }
@@ -136,56 +136,17 @@ export class LineWebhooksService {
     });
   }
 
-  private async ownedJob(db: Prisma.TransactionClient, job: LineJob) {
+  private async ownedJob(db: Prisma.TransactionClient, job: LineJob, handover = false) {
     const event = await db.lineWebhookEvent.findFirst({ where: { webhookEventId: job.eventId, merchantId: job.merchantId, channelId: job.channelId } });
     const message = await db.message.findFirst({ where: { id: job.messageId, merchantId: job.merchantId, conversationId: job.conversationId,
       senderType: "CUSTOMER", conversation: { merchantId: job.merchantId, channelId: job.channelId, customerId: job.customerId,
-        status: "AI_ACTIVE", customer: { merchantId: job.merchantId, channelId: job.channelId, isBlocked: false }, channel: { merchantId: job.merchantId } } } });
+        status: handover ? "HANDOVER_REQUESTED" : "AI_ACTIVE",
+        customer: { merchantId: job.merchantId, channelId: job.channelId, isBlocked: false }, channel: { merchantId: job.merchantId } } } });
     const metadata = message?.metadata as { line?: { sourceWebhookEventId?: unknown } } | null;
     if (!event || !message || metadata?.line?.sourceWebhookEventId !== job.eventId ||
       (event.rawPayload as { revision?: unknown })?.revision !== job.revision)
       throw new BadRequestException("Invalid LINE processing context");
     return { event, message };
-  }
-
-  private generationMetadata(generation: AiChatResponse["generation"]): Prisma.InputJsonObject | null {
-    if (!generation || !["mock", "gemini", "openai", "policy"].includes(generation.provider) ||
-      typeof generation.used_external_provider !== "boolean" || typeof generation.fallback_used !== "boolean") return null;
-    const modelPattern = generation.provider === "gemini" ? /^gemini-[a-zA-Z0-9._-]{1,100}$/
-      : generation.provider === "openai" ? /^(?:gpt-|chatgpt-|o[1-9])[a-zA-Z0-9._-]{1,100}$/ : null;
-    const result: Record<string, Prisma.InputJsonValue | null> = { provider: generation.provider,
-      model: typeof generation.model === "string" && modelPattern?.test(generation.model) ? generation.model : null,
-      used_external_provider: generation.used_external_provider, fallback_used: generation.fallback_used };
-    const categories = ["not_configured", "timeout", "authentication", "rate_limit", "http_error",
-      "empty_output", "invalid_response", "network_error", "merchant_policy", "provider_disabled", "deadline_exceeded", "cancelled"];
-    for (const field of ["error_category", "fallback_reason"] as const) {
-      const value = generation[field];
-      if (typeof value === "string" && categories.includes(value)) result[field] = value;
-    }
-    for (const field of ["provider_request_attempted", "provider_success", "timed_out"] as const) {
-      if (typeof generation[field] === "boolean") result[field] = generation[field];
-    }
-    const integer = (value: unknown, maximum: number): value is number =>
-      typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= maximum;
-    if (integer(generation.latency_ms, 3_600_000)) result.latency_ms = generation.latency_ms;
-    for (const field of ["pipeline_latency_ms", "context_export_ms"] as const)
-      if (integer(generation[field], 3_600_000)) result[field] = generation[field]!;
-    if (generation.stage_timings && typeof generation.stage_timings === "object") {
-      const timings: Record<string, Prisma.InputJsonValue> = {};
-      for (const stage of ["document_embedding", "query_embedding", "vector_sync", "retrieval", "generation"] as const) {
-        const value = generation.stage_timings[stage];
-        if (value && integer(value.latency_ms, 3_600_000) &&
-          ["completed", "skipped", "timed_out", "cancelled", "failed"].includes(value.outcome))
-          timings[stage] = { latency_ms: value.latency_ms, outcome: value.outcome };
-      }
-      result.stage_timings = timings;
-    }
-    if (integer(generation.retrieved_chunk_count, 100)) result.retrieved_chunk_count = generation.retrieved_chunk_count;
-    if (integer(generation.provider_http_status, 599) && generation.provider_http_status >= 100)
-      result.provider_http_status = generation.provider_http_status;
-    if (["merchant_policy", "trusted_catalog", "deterministic", "none"].includes(generation.fallback_source ?? ""))
-      result.fallback_source = generation.fallback_source!;
-    return result;
   }
 
   private markAiDisabled(db: Prisma.TransactionClient, context: TrustedLineChannel, eventId: string) {
@@ -196,30 +157,33 @@ export class LineWebhooksService {
   private async respond(job: LineJob, input: LineWebhookTextMessageEvent): Promise<void> {
     try {
       const claimed = await this.runtime.locked(job, async db => {
-        const { event, message } = await this.ownedJob(db, job);
+        const { event } = await this.ownedJob(db, job);
         if ((event.rawPayload as { phase?: unknown }).phase !== "received") return null;
-        if (await activeAiEpoch(db, job.merchantId) !== job.activationEpoch) {
+        if (process.env.LINE_REPLY_ENABLED !== "true" || process.env.AI_RUNTIME_ENABLED !== "true" ||
+          await activeAiEpoch(db, job.merchantId) !== job.activationEpoch) {
           await this.markAiDisabled(db, job, job.eventId);
           return null;
         }
         await db.lineWebhookEvent.update({ where: { id: event.id, merchantId: job.merchantId },
           data: { rawPayload: { version: 1, revision: job.revision, phase: "ai_started" } } });
-        return message;
+        return true;
       });
       if (!claimed) return;
-      const response = await this.ai.chat(buildAiChatRequest({ requestId: job.eventId, merchantId: job.merchantId,
-        channel: "line", conversationId: job.conversationId, customerId: job.customerId, messageId: job.messageId,
-        messageText: claimed.content, timestamp: new Date(input.timestamp).toISOString() }));
-      if (response.merchant_id !== job.merchantId || response.conversation_id !== job.conversationId ||
-        response.request_id !== job.eventId || typeof response.reply?.text !== "string" || !response.reply.text.trim())
-        throw new BadRequestException("Invalid AI response identity");
+      const response = await this.ai.chat(job);
       const lineMetadata = { sourceWebhookEventId: job.eventId, channelId: job.channelId, credentialRevision: job.revision };
-      const aiMetadata = { requestId: response.request_id, generation: this.generationMetadata(response.generation) };
+      const aiMetadata = { requestId: response.request_id, executionId: response.execution_id,
+        decision: response.decision, route: response.route, generation: response.generation };
       const outbound = await this.runtime.locked(job, async db => {
         await this.ownedJob(db, job);
         // Pause during an in-flight LLM call suppresses both reservation and delivery.
         if (await activeAiEpoch(db, job.merchantId) !== job.activationEpoch) {
+          await this.authority.fail(job.merchantId, job.eventId, db, "suppressed");
           await this.markAiDisabled(db, job, job.eventId);
+          return null;
+        }
+        if (!await this.authority.reserve(db, job, response)) {
+          await db.lineWebhookEvent.update({ where: { webhookEventId: job.eventId, merchantId: job.merchantId },
+            data: { processedAt: new Date(), rawPayload: { version: 1, revision: job.revision, phase: "handover" } } });
           return null;
         }
         const message = await db.message.create({ data: { merchantId: job.merchantId, conversationId: job.conversationId,
@@ -233,15 +197,18 @@ export class LineWebhooksService {
       });
       if (!outbound) return;
       await this.runtime.locked(job, async (db, channel) => {
-        const { event } = await this.ownedJob(db, job);
+        const { event } = await this.ownedJob(db, job, response.decision === "handover");
         if ((event.rawPayload as { phase?: unknown }).phase !== "reply_reserved") return;
-        if (await activeAiEpoch(db, job.merchantId) !== job.activationEpoch) {
+        if (await activeAiEpoch(db, job.merchantId) !== job.activationEpoch || !await this.authority.deliverable(db, job, response)) {
           await db.message.update({ where: { id: outbound.id, merchantId: job.merchantId },
             data: { metadata: { line: { ...lineMetadata, delivery: "suppressed" }, ai: aiMetadata } } });
+          await this.authority.delivery(db, response.execution_id, "suppressed");
           await this.markAiDisabled(db, job, job.eventId);
           return;
         }
+        await this.authority.delivery(db, response.execution_id, "sending");
         const delivery = await this.provider.reply(this.runtime.accessToken(channel), input.replyToken, outbound.content);
+        await this.authority.delivery(db, response.execution_id, delivery.outcome);
         // Definitive provider authentication failure invalidates this revision's
         // readiness. Keep the ownership reservation until explicit disconnect.
         if (delivery.statusCode === 401) {
@@ -260,6 +227,7 @@ export class LineWebhooksService {
     } catch {
       // Never log customer text or provider errors. Reserved replies remain
       // uncertain for reconciliation; failed/stale AI requests are not repeated.
+      await this.authority.fail(job.merchantId, job.eventId).catch(() => undefined);
       await this.prisma.lineWebhookEvent.updateMany({ where: { webhookEventId: job.eventId, merchantId: job.merchantId,
         channelId: job.channelId, processedAt: null, rawPayload: { path: ["phase"], equals: "ai_started" } },
         data: { processedAt: new Date(), rawPayload: { version: 1, revision: job.revision, phase: "failed_or_stale" } } }).catch(() => undefined);

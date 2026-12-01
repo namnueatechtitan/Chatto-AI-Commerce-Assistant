@@ -7,7 +7,6 @@ import styles from "../plain-auth.module.css";
 export default async function MerchantsPage() {
   const memberships = await getMyMerchants();
   if (memberships.length === 0) redirect("/onboarding");
-  if (memberships.length === 1) redirect(`/onboarding?merchantId=${memberships[0]!.merchant.id}`);
   return (
     <main className={styles.page}>
       <h1>เลือกร้านค้า</h1>

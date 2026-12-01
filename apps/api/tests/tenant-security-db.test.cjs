@@ -16,7 +16,6 @@ const { StoreInformationController } = require('../dist/modules/store-informatio
 const { CatalogImportsService } = require('../dist/modules/catalog-imports/catalog-imports.service');
 const { CatalogImportsController } = require('../dist/modules/catalog-imports/catalog-imports.controller');
 const { InternalAiService } = require('../dist/modules/internal-ai/internal-ai.service');
-const { InternalAiController } = require('../dist/modules/internal-ai/internal-ai.controller');
 const { LineSignatureService } = require('../dist/modules/line-webhooks/line-signature.service');
 const { LineWebhooksService, scopedLineEventId } = require('../dist/modules/line-webhooks/line-webhooks.service');
 const { LineChannelRuntimeService } = require('../dist/modules/line-webhooks/line-channel-runtime.service');
@@ -97,7 +96,7 @@ test('isolated PostgreSQL: sessions, tenant reads/writes, immutable vectors and 
   }
   const line = new LineWebhooksService(prisma, new LineChannelRuntimeService(prisma, cipher), { chat: async () => { throw new Error('Provider calls prohibited in tests'); } }, {});
   class TestModule {}
-  Module({ controllers: [ConversationsController, StoreInformationController, CatalogImportsController, InternalAiController, LineWebhooksController], providers: [
+  Module({ controllers: [ConversationsController, StoreInformationController, CatalogImportsController, LineWebhooksController], providers: [
     { provide: AuthSessionService, useValue: sessions }, { provide: ConversationsService, useValue: new ConversationsService(prisma, merchants) },
     { provide: StoreInformationService, useValue: information }, { provide: CatalogImportsService, useValue: imports },
     { provide: InternalAiService, useValue: internal }, { provide: LineWebhooksService, useValue: line },

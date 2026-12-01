@@ -1,29 +1,25 @@
 # Internal AI Module
 
-Direction:
+The local AI service calls these private Backend endpoints during an authorized
+execution.
 
 ```txt
-apps/api -> AI context exports for MCP requests
+POST /internal/ai/local/authorize
+POST /internal/ai/local/version
+POST /internal/ai/local/snapshot
+POST /internal/ai/local/query
 ```
 
-Endpoints:
+The Backend checks the private service bearer token and compares the execution,
+merchant, capability, owner fence and worker headers with current execution
+authority. Each callback body is validated against its shared API schema. The
+knowledge version is a decimal revision and every snapshot or SQL request
+specifies the expected version. An edit that advances the revision invalidates
+requests for the prior version.
 
-```txt
-GET /internal/ai/products/export?merchant_id=<merchantId>
-GET /internal/ai/knowledge-base/export?merchant_id=<merchantId>
-GET /internal/ai/vector-documents/export?merchant_id=<merchantId>
-GET /internal/ai/merchant-settings/<merchantId>
-POST /internal/ai/vector-documents/sync
-```
-
-Environment:
-
-Provision `INTERNAL_SERVICE_TOKEN` privately and send it in the Bearer header.
-There is no embedded development-token fallback. Missing configuration fails
-closed with 503; invalid/missing authentication returns 401 before DTO validation.
-Every export requires a UUID tenant parameter; vector sync validates its runtime
-payload and immutable document/source ownership within a transaction. Credentials
-are platform-service credentials and must never be used in frontend code.
-
-The detailed trust policy, endpoint matrix and migration proposals are in
-[Phase A2](../../../../../docs/architecture/phase-a2-security.md).
+Snapshots contain active, policy-eligible products, variants and FAQs for the
+verified merchant. Prices are read live. SQL supports one bounded SELECT on
+the logical catalog or FAQ relation. Backend code binds the merchant, validates
+the parsed statement against an allowlist, and runs reconstructed SQL in a
+read-only transaction. A price query includes recorded currency. Unknown or
+mixed-currency prices and truncated results cannot establish a complete answer.

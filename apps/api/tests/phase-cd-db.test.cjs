@@ -20,7 +20,6 @@ const { LineChannelRuntimeService } = require('../dist/modules/line-webhooks/lin
 const { LineWebhooksService, scopedLineEventId } = require('../dist/modules/line-webhooks/line-webhooks.service');
 const { LineWebhooksController } = require('../dist/modules/line-webhooks/line-webhooks.controller');
 const { InternalAiService } = require('../dist/modules/internal-ai/internal-ai.service');
-const { InternalAiController } = require('../dist/modules/internal-ai/internal-ai.controller');
 const { AiIntegrationService } = require('../dist/modules/ai-integration/ai-integration.service');
 const { OnboardingService } = require('../dist/modules/onboarding/onboarding.service');
 const { CatalogImportsService } = require('../dist/modules/catalog-imports/catalog-imports.service');
@@ -85,7 +84,7 @@ test('Phase C+D isolated database: signed channel → scoped DB → real AI agen
   } };
   const webhooks = new LineWebhooksService(prisma, runtime, ai, provider);
   class TestModule {}
-  Module({ controllers: [MerchantLineController, LineWebhooksController, InternalAiController], providers: [
+  Module({ controllers: [MerchantLineController, LineWebhooksController], providers: [
     { provide: PrismaService, useValue: prisma }, { provide: AuthSessionService, useValue: sessions },
     { provide: StoreInformationService, useValue: ownership }, { provide: MerchantLineService, useValue: line }, MerchantLineGuard,
     { provide: LineWebhooksService, useValue: webhooks }, { provide: InternalAiService, useValue: internal },

@@ -1,4 +1,4 @@
-import { BadRequestException, HttpException, Injectable, ServiceUnavailableException } from "@nestjs/common";
+import { BadRequestException, HttpException, Injectable, Optional, ServiceUnavailableException } from "@nestjs/common";
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
@@ -7,6 +7,7 @@ import { LocalAiAuthorityService } from "../ai-integration/local-ai-authority.se
 import { LineProviderAdapter } from "../merchant-line/line-provider.adapter";
 import { LineChannelRuntimeService, TrustedLineChannel } from "./line-channel-runtime.service";
 import { activeAiEpoch } from "../merchant-activation/activation-readiness";
+import { LineCustomerProfileService, ProfileIdentity } from "../line-profiles/line-customer-profile.service";
 import type { LineWebhookEvent, LineWebhookHandleResult, LineWebhookTextMessageEvent } from "./types/line-webhook.types";
 
 interface LineJob extends TrustedLineChannel {
@@ -28,7 +29,8 @@ export function scopedLineEventId(channelId: string, event: LineWebhookEvent): s
 export class LineWebhooksService {
   constructor(private readonly prisma: PrismaService, private readonly runtime: LineChannelRuntimeService,
     private readonly ai: AiIntegrationService, private readonly provider: LineProviderAdapter,
-    private readonly authority: LocalAiAuthorityService) {}
+    private readonly authority: LocalAiAuthorityService,
+    @Optional() private readonly profiles?: LineCustomerProfileService) {}
 
   // Retire the global-secret/default-merchant route; preserve historical rows.
   async handleWebhook(..._legacy: unknown[]): Promise<LineWebhookHandleResult> {
@@ -86,7 +88,8 @@ export class LineWebhooksService {
 
   private async ingest(context: TrustedLineChannel, event: LineWebhookEvent): Promise<LineJob | "duplicate" | null> {
     const eventId = scopedLineEventId(context.channelId, event);
-    return this.runtime.locked(context, async db => {
+    let profile: ProfileIdentity | undefined;
+    const result = await this.runtime.locked(context, async db => {
       const previous = await db.lineWebhookEvent.findUnique({ where: { webhookEventId: eventId } });
       if (previous) {
         if (previous.merchantId !== context.merchantId || previous.channelId !== context.channelId)
@@ -106,9 +109,10 @@ export class LineWebhooksService {
         channelId: context.channelId, externalUserId: event.source.userId } } });
       if (customer && customer.merchantId !== context.merchantId) throw new BadRequestException("Invalid LINE channel relationships");
       customer ??= await db.customer.create({ data: { merchantId: context.merchantId, channelId: context.channelId, externalUserId: event.source.userId } });
+      profile = { merchantId: context.merchantId, channelId: context.channelId, customerId: customer.id };
       let conversation = await db.conversation.findFirst({ where: { merchantId: context.merchantId, customerId: customer.id,
-        channelId: context.channelId, status: { in: ["AI_ACTIVE", "HANDOVER_REQUESTED", "HUMAN_ACTIVE"] },
-        customer: { merchantId: context.merchantId }, channel: { merchantId: context.merchantId } }, orderBy: [{ lastMessageAt: "desc" }, { createdAt: "desc" }] });
+        channelId: context.channelId, mainConversationId: null,
+        customer: { merchantId: context.merchantId, channelId: context.channelId }, channel: { merchantId: context.merchantId } } });
       conversation ??= await db.conversation.create({ data: { merchantId: context.merchantId, customerId: customer.id,
         channelId: context.channelId, status: "AI_ACTIVE", lastMessageAt: new Date(event.timestamp) } });
       const existingMessage = await db.message.findFirst({ where: { merchantId: context.merchantId,
@@ -118,10 +122,16 @@ export class LineWebhooksService {
           data: { isDuplicate: true, processedAt: new Date(), rawPayload: { version: 1, revision: context.revision, phase: "duplicate_message" } } });
         return "duplicate";
       }
+      // Keep the same room on a new interaction. Never override human/handover state.
+      if (!customer.isBlocked && ["RESOLVED", "CLOSED"].includes(conversation.status)) {
+        conversation = await db.conversation.update({ where: { id: conversation.id, merchantId: context.merchantId },
+          data: { status: "AI_ACTIVE", ownerType: null, assignedStaffId: null } });
+      }
       const message = await db.message.create({ data: { merchantId: context.merchantId, conversationId: conversation.id,
         senderType: "CUSTOMER", messageType: "TEXT", content: event.message.text, externalMessageId: event.message.id,
+        createdAt: new Date(event.timestamp),
         metadata: { line: { sourceWebhookEventId: eventId } } } });
-      await db.conversation.update({ where: { id: conversation.id, merchantId: context.merchantId }, data: { lastMessageAt: new Date(event.timestamp) } });
+      // The database trigger advances canonical activity with greatest(old, timestamp).
       if (customer.isBlocked || conversation.status !== "AI_ACTIVE") {
         await db.lineWebhookEvent.update({ where: { webhookEventId: eventId, merchantId: context.merchantId },
           data: { processedAt: new Date(), rawPayload: { version: 1, revision: context.revision, phase: "human_or_blocked" } } });
@@ -134,12 +144,16 @@ export class LineWebhooksService {
       }
       return { ...context, eventId, customerId: customer.id, conversationId: conversation.id, messageId: message.id, activationEpoch };
     });
+    // Schedule only after commit; a profile outage never holds the webhook/AI lock.
+    if (profile) this.profiles?.schedule(profile);
+    return result;
   }
 
   private async ownedJob(db: Prisma.TransactionClient, job: LineJob, handover = false) {
     const event = await db.lineWebhookEvent.findFirst({ where: { webhookEventId: job.eventId, merchantId: job.merchantId, channelId: job.channelId } });
     const message = await db.message.findFirst({ where: { id: job.messageId, merchantId: job.merchantId, conversationId: job.conversationId,
       senderType: "CUSTOMER", conversation: { merchantId: job.merchantId, channelId: job.channelId, customerId: job.customerId,
+        mainConversationId: null,
         status: handover ? "HANDOVER_REQUESTED" : "AI_ACTIVE",
         customer: { merchantId: job.merchantId, channelId: job.channelId, isBlocked: false }, channel: { merchantId: job.merchantId } } } });
     const metadata = message?.metadata as { line?: { sourceWebhookEventId?: unknown } } | null;
@@ -220,7 +234,6 @@ export class LineWebhooksService {
         await db.message.update({ where: { id: outbound.id, merchantId: job.merchantId },
           data: { metadata: { line: { ...lineMetadata, delivery: delivery.outcome,
             ...(delivery.statusCode ? { statusCode: delivery.statusCode } : {}) }, ai: aiMetadata } } });
-        await db.conversation.update({ where: { id: job.conversationId, merchantId: job.merchantId }, data: { lastMessageAt: new Date() } });
         await db.lineWebhookEvent.update({ where: { id: event.id, merchantId: job.merchantId },
           data: { processedAt: new Date(), rawPayload: { version: 1, revision: job.revision, phase: delivery.outcome } } });
       });

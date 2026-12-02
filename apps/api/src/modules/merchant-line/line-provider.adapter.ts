@@ -5,8 +5,50 @@ export class InvalidLineCredentials extends BadRequestException {
 export interface LineCredentials { externalChannelId: string; channelSecret: string; channelAccessToken: string }
 export interface VerifiedLineCredentials { botUserId: string }
 export interface LineDelivery { outcome: "delivered" | "rejected" | "unknown"; statusCode?: number }
+export interface LineCustomerProfile { displayName: string; pictureUrl: string | null }
+export class LineProfileUnavailable extends Error {
+  constructor(readonly statusCode?: number) { super("LINE profile is unavailable"); }
+}
 export class LineProviderAdapter {
   constructor(private readonly fetcher: typeof fetch = fetch) {}
+  async customerProfile(accessToken: string, userId: string): Promise<LineCustomerProfile> {
+    if (!/^U[0-9a-f]{32}$/.test(userId)) throw new LineProfileUnavailable();
+    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 2000);
+    try {
+      const response = await this.fetcher("https://api.line.me/v2/bot/profile/" + encodeURIComponent(userId), {
+        headers: { Authorization: "Bearer " + accessToken }, signal: controller.signal,
+        redirect: "error", cache: "no-store",
+      });
+      if (!response.ok) { await response.body?.cancel(); throw new LineProfileUnavailable(response.status); }
+      const reader = response.body?.getReader();
+      if (!reader) throw new LineProfileUnavailable();
+      const chunks: Uint8Array[] = [];
+      let length = 0;
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        length += chunk.value.length;
+        if (length > 16384) { await reader.cancel(); throw new LineProfileUnavailable(); }
+        chunks.push(chunk.value);
+      }
+      const profile: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      if (!profile || typeof profile !== "object" || Array.isArray(profile)) throw new LineProfileUnavailable();
+      const value = profile as Record<string, unknown>;
+      if (value.userId !== userId || typeof value.displayName !== "string" ||
+          !value.displayName.trim() || value.displayName.length > 255) throw new LineProfileUnavailable();
+      let pictureUrl: string | null = null;
+      if (typeof value.pictureUrl === "string" && value.pictureUrl.length <= 4096) {
+        try {
+          const url = new URL(value.pictureUrl);
+          if (url.protocol === "https:" && !url.username && !url.password) pictureUrl = url.href;
+        } catch { /* Invalid optional pictures use the avatar fallback. */ }
+      }
+      return { displayName: value.displayName.trim(), pictureUrl };
+    } catch (error) {
+      if (error instanceof LineProfileUnavailable) throw error;
+      throw new LineProfileUnavailable();
+    } finally { clearTimeout(timeout); }
+  }
   private async request(path: string, init: RequestInit): Promise<Record<string, unknown>> {
     const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 7000);
     try {

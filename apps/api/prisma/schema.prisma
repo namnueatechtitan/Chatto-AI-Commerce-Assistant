@@ -460,6 +460,9 @@ model Customer {
   phone              String?           @db.VarChar(50)
   email              String?           @db.VarChar(255)
   profilePictureUrl  String?           @map("profile_picture_url") @db.Text
+  profileUpdatedAt   DateTime?         @map("profile_updated_at")
+  profileRefreshAfter DateTime?        @map("profile_refresh_after")
+  profileRefreshFailures Int           @default(0) @map("profile_refresh_failures")
   isBlocked          Boolean           @default(false) @map("is_blocked")
   blockedReason      String?           @map("blocked_reason") @db.Text
   merchant           Merchant          @relation(fields: [merchantId], references: [id], onDelete: Cascade)
@@ -493,6 +496,10 @@ model Conversation {
   ownerType       String?            @map("owner_type") @db.VarChar(50)
   assignedStaffId String?            @db.Uuid @map("assigned_staff_id")
   lastMessageAt   DateTime?          @map("last_message_at")
+  // Historical threads retain their message/execution identities and join this inbox room.
+  mainConversationId String?        @db.Uuid @map("main_conversation_id")
+  mainConversation Conversation?    @relation("InboxConversationGroup", fields: [merchantId, mainConversationId, customerId, channelId], references: [merchantId, id, customerId, channelId], onDelete: NoAction, onUpdate: NoAction, map: "conversations_main_identity_fkey")
+  previousConversations Conversation[] @relation("InboxConversationGroup")
   merchant        Merchant           @relation(fields: [merchantId], references: [id], onDelete: Cascade)
   customer        Customer           @relation(fields: [merchantId, customerId], references: [merchantId, id], onDelete: Cascade, onUpdate: Cascade, map: "conversations_tenant_customer_fkey")
   channel         Channel            @relation(fields: [merchantId, channelId], references: [merchantId, id], onDelete: Cascade, onUpdate: Cascade, map: "conversations_tenant_channel_fkey")
@@ -508,6 +515,8 @@ model Conversation {
   @@index([customerId])
   @@index([channelId])
   @@index([assignedStaffId])
+  @@index([merchantId, mainConversationId])
+  @@index([merchantId, lastMessageAt, id])
   @@map("conversations")
   @@unique([merchantId, id, customerId, channelId])
   @@unique([merchantId, id])
@@ -532,6 +541,7 @@ model Message {
   @@index([conversationId])
   @@index([externalMessageId])
   @@index([senderId])
+  @@index([merchantId, conversationId, createdAt, id])
   @@map("messages")
   @@unique([merchantId, id, conversationId])
 }

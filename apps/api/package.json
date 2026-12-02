@@ -13,6 +13,7 @@
     "test:local-line": "node --test tests/local-line-qa.test.cjs",
     "test:onboarding": "npm run build && node --test tests/onboarding.test.cjs",
     "test:messages": "npm run build && node --test tests/latest-messages.test.cjs",
+    "test:inbox": "npm run build && node --test tests/inbox-profile.test.cjs tests/latest-messages.test.cjs",
     "test:security": "npm run build && node --test tests/tenant-security.test.cjs tests/latest-messages.test.cjs tests/onboarding.test.cjs tests/store-information.test.cjs tests/catalog-parser.test.cjs",
     "test:security:db": "npm run build && node scripts/test-tenant-security-db.cjs",
     "test:phase-b": "pnpm --filter @chatto/ai-service build && npm run build && node --test tests/phase-b.test.cjs",

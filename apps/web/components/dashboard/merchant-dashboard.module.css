@@ -106,6 +106,10 @@
 .outbound { align-self: flex-end; text-align: right; }
 .outbound p { background: #d8ffdd; text-align: left; }
 .inbound time, .outbound time { font-size: .5625rem; color: #687268; }
+.deliveryStatus { display: block; color: #687268; font-size: .625rem; margin-top: .15rem; }
+.deliveryStatus[data-delivery="rejected"], .deliveryStatus[data-delivery="unknown"] { color: #a34141; }
+.loadMore { margin: .6rem auto; align-self: center; flex-shrink: 0; }
+.systemMessage { align-self: center; color: #687268; font-size: .75rem; text-align: center; white-space: pre-wrap; }
 .composer { border-top: 1px solid #e7e7e7; padding: .7rem .85rem; background: #fcfcfc; }
 .composer label { display: flex; align-items: center; gap: .35rem; color: #7f887c; font-size: .6875rem; }
 .composer textarea { width: 100%; border: 1px solid #eee; border-radius: .3rem; padding: .45rem; margin: .4rem 0; font-size: .75rem; resize: vertical; min-height: 2.8rem; max-height: 7rem; background: white; }

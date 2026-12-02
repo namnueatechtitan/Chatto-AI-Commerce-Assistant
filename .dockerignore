@@ -31,6 +31,7 @@ Thumbs.db
 # Source-only study, evaluation and local agent artifacts
 .agents
 .codex
+.tmp
 docs/rebuild-study
 outputs
 **/*.test.cjs

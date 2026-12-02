@@ -5,12 +5,12 @@ import { dashboardTime, filterDashboardMessages, type DashboardConversation, typ
 import { LiveMessagesEmpty } from "./LiveMessagesEmpty";
 import styles from "./merchant-dashboard.module.css";
 
-export function CustomerAvatar({ message }: { message: DashboardConversation }) {
-  const [failed, setFailed] = useState(false);
+export function CustomerAvatar({ message }: { message: Pick<DashboardConversation, "customerAvatar"> }) {
+  const [failedSource, setFailedSource] = useState<string | null>(null);
   const source = message.customerAvatar?.startsWith("https://") ? message.customerAvatar : null;
-  return <span className={styles.customerAvatar} aria-hidden="true">{source && !failed
+  return <span className={styles.customerAvatar} aria-hidden="true">{source && source !== failedSource
     // eslint-disable-next-line @next/next/no-img-element
-    ? <img src={source} alt="" width={40} height={40} referrerPolicy="no-referrer" onError={() => setFailed(true)} /> : <UserRound size={22} />}</span>;
+    ? <img src={source} alt="" width={40} height={40} referrerPolicy="no-referrer" onError={() => setFailedSource(source)} /> : <UserRound size={22} />}</span>;
 }
 const ownershipText = { AI: "AI ดูแลอยู่", WAITING_HANDOVER: "รอรับช่วงต่อ", HUMAN: "แอดมินดูแลอยู่" };
 export function OwnershipBadge({ ownership }: { ownership?: ConversationOwnership }) {

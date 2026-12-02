@@ -25,6 +25,9 @@ END $$;
 GRANT USAGE ON SCHEMA public TO chatto_api_runtime;
 
 GRANT SELECT, INSERT ON TABLE users, customers, merchant_users TO chatto_api_runtime;
+-- LINE profile cache only; customer identity, tenant and block state remain immutable.
+GRANT UPDATE (display_name, profile_picture_url, profile_updated_at, profile_refresh_after,
+  profile_refresh_failures, updated_at) ON customers TO chatto_api_runtime;
 GRANT SELECT, INSERT, DELETE ON TABLE auth_sessions, google_oauth_attempts, line_oauth_attempts TO chatto_api_runtime;
 GRANT SELECT, INSERT, UPDATE ON TABLE merchants, channels, conversations, messages, line_webhook_events, products, catalog_imports, knowledge_base_documents TO chatto_api_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE vector_documents TO chatto_api_runtime;

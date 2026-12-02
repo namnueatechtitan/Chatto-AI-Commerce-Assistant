@@ -194,7 +194,7 @@ export class LocalAiAuthorityService {
         select: { shopName: true, aiPolicyRevision: true } }),
       db.message.findFirst({ where: { id: job.messageId, merchantId: job.merchantId,
         conversationId: job.conversationId, senderType: "CUSTOMER", messageType: "TEXT",
-        conversation: { merchantId: job.merchantId, customerId: job.customerId, channelId: job.channelId, status: "AI_ACTIVE",
+        conversation: { merchantId: job.merchantId, customerId: job.customerId, channelId: job.channelId, status: "AI_ACTIVE", mainConversationId: null,
           customer: { merchantId: job.merchantId, channelId: job.channelId, isBlocked: false },
           channel: { merchantId: job.merchantId, credentialRevision: job.revision, status: "CONNECTED", isConnected: true } },
       }, select: { content: true, metadata: true, createdAt: true } }),
@@ -222,7 +222,9 @@ export class LocalAiAuthorityService {
   }
 
   private async history(db: Prisma.TransactionClient, job: LocalLineChatInput, before: Date): Promise<History[]> {
-    const messages = await db.message.findMany({ where: { merchantId: job.merchantId, conversationId: job.conversationId,
+    const messages = await db.message.findMany({ where: { merchantId: job.merchantId,
+      conversation: { merchantId: job.merchantId, customerId: job.customerId, channelId: job.channelId,
+        OR: [{ id: job.conversationId }, { mainConversationId: job.conversationId }] },
       createdAt: { lt: before }, messageType: "TEXT", OR: [
         { senderType: "CUSTOMER" },
         { senderType: "AI", metadata: { path: ["line", "delivery"], equals: "delivered" } },

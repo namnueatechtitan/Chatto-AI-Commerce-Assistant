@@ -10,6 +10,7 @@
     "test:messages": "node --test tests/latest-messages-api.test.cjs",
     "test:line": "node --test tests/merchant-line-api.test.cjs",
     "test:messages:ui": "node tests/latest-messages-ui.cjs",
+    "test:inbox:ui": "node tests/conversation-inbox-ui.cjs",
     "typecheck": "tsc --noEmit",
     "test:responsive:ui": "node tests/responsive-ui.cjs",
     "test:ai-context:ui": "node tests/ai-context-ui.cjs",

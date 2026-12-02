@@ -87,7 +87,9 @@ test('trusted runtime binds current A/B settings and retrieval policy to each ex
    merchant:{findFirst:async({where})=>{assert.equal(where.id,merchantId);return{shopName:'Test store',aiPolicyRevision:revision};}},
    aiSetting:{...f.db.aiSetting,findFirst:async({where})=>{assert.equal(where.merchantId,merchantId);return{aiActivatedAt:epoch};}},
    message:{findFirst:async({where})=>{assert.equal(where.merchantId,merchantId);return{content:text,createdAt:epoch,metadata:{line:{sourceWebhookEventId:job.eventId}}};},
-    findMany:async({where})=>{histories.push(where.merchantId);assert.equal(where.conversationId,job.conversationId);return[];}},
+    findMany:async({where})=>{histories.push(where.merchantId);
+     assert.deepEqual(where.conversation,{merchantId,customerId:job.customerId,channelId:job.channelId,
+      OR:[{id:job.conversationId},{mainConversationId:job.conversationId}]});return[];}},
    lineWebhookEvent:{findFirst:async()=>({id:randomUUID()})},
    aiExecution:{create:async({data})=>assert.equal(data.merchantId,merchantId),update:async()=>({})},
   };

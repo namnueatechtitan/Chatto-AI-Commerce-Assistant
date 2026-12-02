@@ -2,24 +2,27 @@
 import { RefreshCw } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useDashboardReadiness } from "../../hooks/use-dashboard-readiness";
+import { useConversationInbox } from "../../hooks/use-conversation-inbox";
 import { useLatestMessages } from "../../hooks/useLatestMessages";
+import { useEffect, useState } from "react";
 import { messageTrend, previewConversations, previewOrders } from "../../lib/dashboard.mock";
 import { useDashboardMerchant } from "./dashboard-shell";
 import { DashboardWelcome, BusinessMetricStrip, HandoverQueueCard, LineChannelCard } from "./dashboard-overview";
 import { ConversationWorkspace } from "./conversation-workspace";
+import { ConversationInbox } from "./conversation-inbox";
 import { MessageOverviewChart } from "./message-overview-chart";
 import { RecentOrdersCard } from "./recent-orders-card";
 import { SystemStatusGrid } from "./system-status-grid";
-import { LiveMessagesEmpty } from "./LiveMessagesEmpty";
-import { LiveMessagesError } from "./LiveMessagesError";
-import { LiveMessagesSkeleton } from "./LiveMessagesSkeleton";
 import styles from "./merchant-dashboard.module.css";
 
 export function MerchantOwnerDashboard() {
   const { memberships, selected, invalidSelection, selectMerchant } = useDashboardMerchant();
   const merchantId = selected?.merchant.id ?? null;
   const { readiness, loading, error, refresh } = useDashboardReadiness(merchantId);
-  const feed = useLatestMessages(merchantId);
+  const [search, setSearch] = useState("");
+  useEffect(() => setSearch(""), [merchantId]);
+  const feed = useConversationInbox(merchantId, search);
+  const recentMessages = useLatestMessages(merchantId);
   const router = useRouter(), params = useSearchParams();
   const preview = params.get("preview") === "1";
   function previewRoute(id?: string) {
@@ -37,17 +40,14 @@ export function MerchantOwnerDashboard() {
     {invalidSelection && <p role="alert" className={styles.error}>ไม่พบร้านค้าหรือคุณไม่มีสิทธิ์ดูข้อความของร้านนี้ กรุณาเลือกร้านค้า</p>}
     {error && <div role="alert" className={styles.error}>{error}<button className={styles.outlineButton} onClick={refresh}>ลองใหม่</button></div>}
     <BusinessMetricStrip />
-    <section className={styles.overviewGrid} aria-label="ภาพรวมการทำงาน"><MessageOverviewChart data={messageTrend} periodLabel="7 วันที่ผ่านมา" className={styles.trendCard} /><LineChannelCard readiness={readiness} merchantName={selected?.merchant.shopName} loading={loading} error={!!error} messageCount={!merchantId || feed.isLoading || feed.error ? null : feed.messages.length} /><HandoverQueueCard openPreview={previewRoute} /></section>
+    <section className={styles.overviewGrid} aria-label="ภาพรวมการทำงาน"><MessageOverviewChart data={messageTrend} periodLabel="7 วันที่ผ่านมา" className={styles.trendCard} /><LineChannelCard readiness={readiness} merchantName={selected?.merchant.shopName} loading={loading} error={!!error} messageCount={!merchantId || recentMessages.isLoading || recentMessages.error ? null : recentMessages.messages.length} /><HandoverQueueCard openPreview={previewRoute} /></section>
     <section aria-labelledby="workspace-heading">
-      <div className={styles.workspaceHeading}><h2 id="workspace-heading">{preview ? "พื้นที่แชทตัวอย่าง" : "ข้อความล่าสุด"}</h2><div><button className={styles.outlineButton} disabled={!merchantId || feed.requiresLogin} onClick={feed.refresh}><RefreshCw size={14} aria-hidden="true" />Refresh</button><button className={styles.outlineButton} onClick={() => previewRoute()}>{preview ? "กลับไปข้อความจริง" : "ดูตัวอย่างหน้าตา"}</button></div></div>
+      <div className={styles.workspaceHeading}><h2 id="workspace-heading">{preview ? "พื้นที่แชทตัวอย่าง" : "กล่องข้อความ"}</h2><div><button className={styles.outlineButton} disabled={!merchantId || feed.requiresLogin} onClick={feed.refresh}><RefreshCw size={14} aria-hidden="true" />Refresh</button><button className={styles.outlineButton} onClick={() => previewRoute()}>{preview ? "กลับไปข้อความจริง" : "ดูตัวอย่างหน้าตา"}</button></div></div>
       {preview && <p role="status" className={styles.previewNotice}>ข้อมูลตัวอย่างเท่านั้น การรับช่วงต่อและการพิมพ์ไม่เปลี่ยนแชทจริงหรือส่งข้อความไป LINE</p>}
       <div className={styles.operationsGrid}>
         <div className={styles.operationsMain}>{preview ? <ConversationWorkspace key={`${merchantId}:preview:${params.get("conversation") ?? ""}`} messages={previewConversations} merchantName={selected?.merchant.shopName ?? "ร้านค้าตัวอย่าง"} preview initialSelection={params.get("conversation")} />
           : !merchantId ? <p role="status" className={styles.empty}>เลือกร้านค้าก่อนดูข้อความล่าสุด</p>
-          : feed.isLoading ? <div className={styles.loading} role="status" aria-label="กำลังโหลดข้อความ"><LiveMessagesSkeleton /></div>
-          : feed.error ? <LiveMessagesError onRetry={feed.refresh} message={feed.error} requiresLogin={feed.requiresLogin} />
-          : feed.messages.length === 0 ? <LiveMessagesEmpty />
-          : <ConversationWorkspace key={`${merchantId}:live`} messages={feed.messages} merchantName={selected!.merchant.shopName} preview={false} />}</div>
+          : <ConversationInbox key={`${merchantId}:live`} merchantId={merchantId} merchantName={selected!.merchant.shopName} feed={feed} search={search} onSearch={setSearch} />}</div>
         <RecentOrdersCard orders={previewOrders} className={styles.ordersCard} preview />
       </div>
     </section>

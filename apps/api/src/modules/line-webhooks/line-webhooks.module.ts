@@ -7,9 +7,10 @@ import { LineChannelRuntimeService } from "./line-channel-runtime.service";
 import { LineSignatureService } from "./line-signature.service";
 import { LineWebhooksController } from "./line-webhooks.controller";
 import { LineWebhooksService } from "./line-webhooks.service";
+import { LineProfilesModule } from "../line-profiles/line-profiles.module";
 
 @Module({
-  imports: [AiIntegrationModule, CredentialEncryptionModule],
+  imports: [AiIntegrationModule, CredentialEncryptionModule, LineProfilesModule],
   controllers: [LineWebhooksController],
   providers: [LineWebhooksService, LineSignatureService, LineChannelRuntimeService,
     { provide: LineProviderAdapter, useFactory: () => new LineProviderAdapter() }],

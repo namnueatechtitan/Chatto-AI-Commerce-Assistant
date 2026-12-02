@@ -1,27 +1,11 @@
-import { Card } from "../../../components/ui/Card";
-import { DataTable } from "../../../components/ui/DataTable";
-import { PageHeader } from "../../../components/ui/PageHeader";
+import { redirect } from "next/navigation";
 
-const conversationRows = [
-  ["LINE", "cust_001", "ai_active", "12", "1 minute ago"],
-  ["LINE", "cust_002", "handover_requested", "3", "8 minutes ago"],
-  ["LINE", "cust_003", "resolved", "9", "45 minutes ago"],
-];
-
-export default function ConversationsPage() {
-  return (
-    <>
-      <PageHeader
-        title="Conversations"
-        description="Conversation history UI scaffold for customer messages and later replay support."
-      />
-
-      <Card title="Conversation Monitor">
-        <DataTable
-          columns={["Channel", "Customer", "Status", "Messages", "Updated"]}
-          rows={conversationRows}
-        />
-      </Card>
-    </>
-  );
+// The dashboard owns the authenticated inbox and merchant selector.
+export default async function ConversationsPage({ searchParams }: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const params = await searchParams;
+  const query = new URLSearchParams();
+  if (typeof params.merchantId === "string") query.set("merchantId", params.merchantId);
+  redirect(`/dashboard${query.size ? `?${query}` : ""}`);
 }

@@ -12,6 +12,9 @@ test("P1 unavailable boundary authenticates/validates and attempts zero outbound
   function patch(object,key,value){const old=object[key];object[key]=value;restore.push(()=>object[key]=old);}
   const deny=kind=>(..._args)=>{attempts.push(kind);throw new Error("Outbound transport prohibited in P1 test");};
   const originalRequest=http.request.bind(http),originalConnect=net.Socket.prototype.connect;
+  // Newer Node agents delegate to net.createConnection lazily. Preserve the fixture
+  // transport before denying it; the socket guard below still permits only this server.
+  const loopbackAgent=new http.Agent({keepAlive:false});loopbackAgent.createConnection=net.createConnection;
   let server,port;
   try{
     patch(globalThis,"fetch",deny("fetch"));
@@ -55,7 +58,7 @@ test("P1 unavailable boundary authenticates/validates and attempts zero outbound
     function request(route,{body,raw,auth=true,headers={},method="POST"}={}){
       return new Promise((resolve,reject)=>{
         const payload=raw??(body===undefined?"":JSON.stringify(body));
-        const r=originalRequest({host:"127.0.0.1",port,path:route,method,headers:{"Content-Type":"application/json",...(auth?{Authorization:"Bearer "+process.env.AI_SERVICE_TOKEN}:{}),...headers}},res=>{
+        const r=originalRequest({agent:loopbackAgent,host:"127.0.0.1",port,path:route,method,headers:{"Content-Type":"application/json",...(auth?{Authorization:"Bearer "+process.env.AI_SERVICE_TOKEN}:{}),...headers}},res=>{
           let text="";res.setEncoding("utf8");res.on("data",part=>text+=part);res.on("end",()=>resolve({status:res.statusCode,text,body:JSON.parse(text)}));
         });r.on("error",reject);r.end(payload);
       });

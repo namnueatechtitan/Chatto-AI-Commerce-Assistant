@@ -1,4 +1,5 @@
 import type { LiveMessage } from "../types/live-message";
+import type { InboxHistory, InboxPage } from "../types/inbox";
 
 export class ApiError extends Error {
   constructor(public readonly status: number) {
@@ -32,4 +33,16 @@ export function getLatestMessages(merchantId: string, signal?: AbortSignal) {
     return Promise.reject(new ApiError(400));
   }
   return fetchJson<LiveMessage[]>(`/api/conversations/messages/latest?merchantId=${encodeURIComponent(merchantId)}`, { signal });
+}
+
+export function getInbox(merchantId: string, search: string, cursor?: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ merchantId, search, limit: "20" });
+  if (cursor) query.set("cursor", cursor);
+  return fetchJson<InboxPage>(`/api/conversations?${query}`, { signal });
+}
+
+export function getInboxHistory(merchantId: string, conversationId: string, cursor?: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ merchantId, limit: "50" });
+  if (cursor) query.set("cursor", cursor);
+  return fetchJson<InboxHistory>(`/api/conversations/${encodeURIComponent(conversationId)}/messages?${query}`, { signal });
 }

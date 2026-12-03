@@ -38,7 +38,8 @@ export class ConversationsController {
     const { user } = await this.sessions.profile(readCookie(request, SESSION_COOKIE));
     const merchantId = await this.uuid(query.merchantId, "merchantId");
     const channelId = query.channelId === undefined ? undefined : await this.uuid(query.channelId, "channelId");
-    return this.conversationsService.list(user.id, merchantId, { channelId,
+    if (query.filter !== undefined && !["all", "unread"].includes(query.filter as string)) throw new BadRequestException("Invalid conversation filter");
+    return this.conversationsService.list(user.id, merchantId, { channelId, unread: query.filter === "unread",
       search: this.text(query.search, 200, "search")?.trim() ?? "",
       cursor: this.text(query.cursor, 1024, "cursor"), limit: this.limit(query.limit, 20) });
   }

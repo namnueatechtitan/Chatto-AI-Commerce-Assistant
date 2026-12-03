@@ -78,6 +78,7 @@ export class GoogleAuthService {
     
     if (existing) {
       if (existing.status !== "ACTIVE") throw new UnauthorizedException("Account unavailable");
+      await this.prisma.user.update({where:{id:existing.id},data:{googleVerifiedEmail:identity.email.toLowerCase(),googlePictureUrl:typeof identity.picture === "string" && identity.picture.startsWith("https://") ? identity.picture : null}});
       return existing;
     }
     
@@ -87,7 +88,7 @@ export class GoogleAuthService {
     if (emailOwner) throw new ConflictException("Existing account requires Google linking by an administrator");
     try {
       return await this.prisma.user.create({ data: {
-        googleId: identity.sub, email, name: (identity.name || email).slice(0, 255), globalRole: "merchant_user",
+        googleId: identity.sub, email, googleVerifiedEmail:email, googlePictureUrl:typeof identity.picture === "string" && identity.picture.startsWith("https://") ? identity.picture : null, name: (identity.name || email).slice(0, 255), globalRole: "merchant_user",
       }, select: publicUserSelect });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {

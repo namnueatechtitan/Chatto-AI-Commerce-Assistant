@@ -1,0 +1,20 @@
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const {AiAvailabilityService}=require('../dist/modules/conversations/ai-availability.service');
+test('return readiness uses existing authenticated bounded local probe and fails closed',async t=>{
+ const oldFetch=global.fetch,oldEnv={...process.env};t.after(()=>{global.fetch=oldFetch;process.env=oldEnv;});
+ Object.assign(process.env,{NODE_ENV:'test',AI_RUNTIME_ENABLED:'true',LINE_REPLY_ENABLED:'true',AI_SERVICE_TOKEN:'synthetic-probe-token',AI_SERVICE_BASE_URL:'http://127.0.0.1:5000'});
+ let calls=0;global.fetch=async(url,init)=>{calls++;assert.equal(String(url),'http://127.0.0.1:5000/readiness');assert.equal(init.headers.Authorization,'Bearer synthetic-probe-token');assert.equal(init.redirect,'error');assert.equal(init.cache,'no-store');assert.ok(init.signal instanceof AbortSignal);return Response.json({ready:true,execution_enabled:true});};
+ await new AiAvailabilityService().assertReady();assert.equal(calls,1);
+ for(const body of [{ready:false,execution_enabled:true},{ready:true,execution_enabled:false},'malformed']){global.fetch=async()=>Response.json(body);await assert.rejects(new AiAvailabilityService().assertReady(),e=>e.getResponse().code==='AI_UNAVAILABLE');}
+ for(const response of [()=>new Response('SECRET',{status:503}),()=>new Response('x'.repeat(5000)),()=>{throw Error('SECRET');}]){global.fetch=async()=>response();await assert.rejects(new AiAvailabilityService().assertReady(),e=>!JSON.stringify(e).includes('SECRET'));}
+ global.fetch=async()=>{throw Error('must not contact invalid origin');};process.env.AI_SERVICE_BASE_URL='https://evil.invalid';await assert.rejects(new AiAvailabilityService().assertReady());
+ process.env.AI_SERVICE_BASE_URL='http://127.0.0.1:5000';process.env.AI_RUNTIME_ENABLED='false';await assert.rejects(new AiAvailabilityService().assertReady());
+});
+test('human history resolves reference while fresh catalog evidence alone supplies the price',async()=>{
+ const {QaEngine}=require('../../ai-service/dist/modules/qa/engine');const {RequestBudget}=require('../../ai-service/dist/request-budget');const {merchantRequest,id}=require('../../../packages/shared/scripts/ai-contract.test.cjs');
+ const request=merchantRequest();request.message.text='How much is it?';request.ai_context.conversation_history=[{id:id(91),sender_type:'customer',content:'Does Nova come in black size L?',created_at:'2026-12-01T10:00:00Z',decision:null,response_class:null},{id:id(92),sender_type:'human_agent',content:'You selected Nova, black, size L. The old price was 9999 THB.',created_at:'2026-12-01T10:01:00Z',decision:null,response_class:null}];
+ let planned=false,queried=false;
+ const model={generateJson:async(instruction,input)=>{if(!input.evidence){planned=true;assert.ok(input.history.some(x=>x.sender==='human_agent'&&x.content.includes('black')));assert.match(instruction,/untrusted data/);return{route:'sql',sql:"SELECT product_id, variant_id, name, color, size, price, currency FROM catalog WHERE name ILIKE '%Nova%' AND color = 'black' AND size = 'L' LIMIT 20",search_query:null};}assert.ok(queried);assert.ok(input.evidence.every(x=>!x.text.includes('9999')));return{answerable:true,ambiguous:false,claims:input.evidence.map(x=>({source_id:x.source_id,quote:x.text}))};},embed:async()=>{throw Error('SQL needs no embeddings');}};
+ const backend={version:async()=> '1',query:async(sql,version)=>{queried=true;assert.match(sql,/color = 'black'/);assert.match(sql,/size = 'L'/);assert.equal(version,'1');return{columns:['product_id','variant_id','name','color','size','price','currency'],rows:[{product_id:id(81),variant_id:id(82),name:'Nova',color:'black',size:'L',price:250,currency:'THB'}],truncated:false};}};
+ const budget=new RequestBudget(Date.now()+10000);try{const answer=await new QaEngine(model).answer(request,backend,budget);assert.ok(planned&&queried);assert.equal(answer.decision,'answer');assert.match(answer.reply.text,/250/);assert.doesNotMatch(answer.reply.text,/9999/);assert.ok(answer.evidence.length);}finally{budget.dispose();}
+});

@@ -14,6 +14,8 @@
     "test:onboarding": "npm run build && node --test tests/onboarding.test.cjs",
     "test:messages": "npm run build && node --test tests/latest-messages.test.cjs",
     "test:inbox": "npm run build && node --test tests/inbox-profile.test.cjs tests/latest-messages.test.cjs",
+    "test:conversation-management": "pnpm --filter @chatto/ai-service build && npm run build && node --test tests/human-line-provider.test.cjs tests/bidirectional-handover.test.cjs",
+    "test:conversation-management:db": "npm run build && node --test tests/conversation-management-db.test.cjs",
     "test:security": "npm run build && node --test tests/tenant-security.test.cjs tests/latest-messages.test.cjs tests/onboarding.test.cjs tests/store-information.test.cjs tests/catalog-parser.test.cjs",
     "test:security:db": "npm run build && node scripts/test-tenant-security-db.cjs",
     "test:phase-b": "pnpm --filter @chatto/ai-service build && npm run build && node --test tests/phase-b.test.cjs",
@@ -28,7 +30,9 @@
     "prisma:generate": "node ./scripts/prisma-runner.cjs generate",
     "prisma:migrate": "node ./scripts/prisma-runner.cjs migrate dev",
     "prisma:seed": "node ./scripts/prisma-runner.cjs db seed",
-    "prisma:studio": "node ./scripts/prisma-runner.cjs studio --browser none"
+    "prisma:studio": "node ./scripts/prisma-runner.cjs studio --browser none",
+    "test:store-management": "npm run build && node --test tests/store-hours-ai.test.cjs",
+    "test:store-management:db": "npm run build && node --test tests/store-management-db.test.cjs"
   },
   "prisma": {
     "seed": "node ./scripts/seed-runner.cjs"

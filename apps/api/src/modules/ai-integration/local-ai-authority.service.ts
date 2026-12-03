@@ -12,6 +12,8 @@ import { activeAiEpoch } from "../merchant-activation/activation-readiness";
 import { AiPolicyResolver } from "../merchant-ai-settings/ai-policy.resolver";
 import { MerchantAiSettingsService } from "../merchant-ai-settings/merchant-ai-settings.service";
 import type { MerchantAiSettings } from "../merchant-ai-settings/merchant-ai-settings.types";
+import { openingStatus } from "../store-information/business-hours";
+import { readKnowledgeVersion } from "../internal-ai/local-knowledge.service";
 
 export interface LocalLineChatInput {
   merchantId: string;
@@ -39,10 +41,18 @@ export class LocalAiAuthorityService {
 
   issue(job: LocalLineChatInput, workDeadline: Date): Promise<{ request: MerchantChatRequest; headers: TransportHeaders }> {
     return this.prisma.$transaction(async db => {
+      await db.$executeRawUnsafe("SELECT pg_advisory_xact_lock(hashtext($1))", "merchant-line:" + job.merchantId.toLowerCase());
       const { merchant, message } = await this.lineScope(db, job);
       const profile = await this.settings.getSettingsForMerchant(job.merchantId, db);
       const policy = this.policy(profile, message.content, merchant.aiPolicyRevision);
       const history = policy.allows_history ? await this.history(db, job, message.createdAt) : [];
+      const status=policy.allows_knowledge_evidence ? openingStatus(merchant.businessSchedule,merchant.timeZone) : null;
+      const businessHours=status?.known ? {
+        evaluated_at:status.evaluatedAt!,knowledge_version:await readKnowledgeVersion(db,job.merchantId),
+        text:profile.language==="th"
+          ? `ณ ${status.evaluatedAt} (${merchant.timeZone}) ร้าน${status.open?"เปิดอยู่":"ปิดอยู่"} วันนี้ (${status.day}) ${status.start?`เปิด ${status.start}–${status.end}`:"ปิดทำการทั้งวัน"}`
+          : `As of ${status.evaluatedAt} (${merchant.timeZone}), the store is ${status.open?"open":"closed"}. Today's hours: ${status.start?`${status.start}–${status.end}`:"closed all day"}.`,
+      } : undefined;
       const id = randomUUID();
       const capability = randomBytes(32).toString("base64url");
       const owner = { runtime_id: runtimeId, runtime_epoch: runtimeEpoch, execution_id: id, worker_id: workerId, owner_fence: randomUUID() };
@@ -59,6 +69,7 @@ export class LocalAiAuthorityService {
         policy,
         ai_context: {
           policy_denied: policy.denied, vector_sync_allowed: false, conversation_history: history,
+          ...(businessHours?{business_hours:businessHours}:{}),
           merchant_settings: {
             merchant_id: job.merchantId, store_name: merchant.shopName, bot_name: profile.assistantName,
             default_language: profile.language, ai_tone: profile.tone, rules: profile.rules.map(rule => rule.text),
@@ -86,7 +97,7 @@ export class LocalAiAuthorityService {
         "x-request-id": job.eventId, "x-merchant-id": job.merchantId, "x-ai-execution-id": id,
         "x-ai-execution-capability": capability, "x-ai-owner-fence": owner.owner_fence, "x-ai-worker-id": workerId,
       } };
-    }, { isolationLevel: "RepeatableRead" });
+    });
   }
 
   async require(headers: IncomingHttpHeaders, operation?: Operation) {
@@ -135,7 +146,7 @@ export class LocalAiAuthorityService {
     await db.handoverTicket.create({ data: { merchantId: job.merchantId, conversationId: job.conversationId,
       customerId: job.customerId, reason: response.reason_code } });
     await db.conversation.update({ where: { id: job.conversationId, merchantId: job.merchantId },
-      data: { status: "HANDOVER_REQUESTED" } });
+      data: { status: "HANDOVER_REQUESTED", controlRevision: { increment: 1 } } });
     const profile = await this.settings.getSettingsForMerchant(job.merchantId, db);
     if (profile.fallbackBehavior !== "handoff_immediately") return true;
     await this.delivery(db, execution.id, "suppressed");
@@ -191,7 +202,7 @@ export class LocalAiAuthorityService {
   private async lineScope(db: Prisma.TransactionClient, job: LocalLineChatInput) {
     const [merchant, message, epoch, event] = await Promise.all([
       db.merchant.findFirst({ where: { id: job.merchantId, status: { in: ["ACTIVE", "TRIAL"] } },
-        select: { shopName: true, aiPolicyRevision: true } }),
+        select: { shopName: true, aiPolicyRevision: true, businessSchedule:true, timeZone:true } }),
       db.message.findFirst({ where: { id: job.messageId, merchantId: job.merchantId,
         conversationId: job.conversationId, senderType: "CUSTOMER", messageType: "TEXT",
         conversation: { merchantId: job.merchantId, customerId: job.customerId, channelId: job.channelId, status: "AI_ACTIVE", mainConversationId: null,
@@ -228,13 +239,14 @@ export class LocalAiAuthorityService {
       createdAt: { lt: before }, messageType: "TEXT", OR: [
         { senderType: "CUSTOMER" },
         { senderType: "AI", metadata: { path: ["line", "delivery"], equals: "delivered" } },
+        { senderType: "HUMAN_AGENT", metadata: { path: ["line", "delivery"], equals: "delivered" } },
       ] }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 8,
     select: { id: true, content: true, createdAt: true, senderType: true, metadata: true } });
     return messages.reverse().filter(row => row.content.trim().length > 0 && row.content.length <= 12000)
       .map(row => {
         const decision = (row.metadata as { ai?: { decision?: string } } | null)?.ai?.decision;
         return { id: row.id, content: row.content, created_at: row.createdAt.toISOString(),
-          sender_type: row.senderType === "AI" ? "ai" : "customer",
+          sender_type: row.senderType === "AI" ? "ai" : row.senderType === "HUMAN_AGENT" ? "human_agent" : "customer",
           decision: decision === "answer" || decision === "clarify" || decision === "handover" ? decision : null,
           response_class: null };
       });

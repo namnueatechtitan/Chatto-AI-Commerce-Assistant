@@ -54,6 +54,7 @@ function inMemoryDatabase() {
         return row ? selectFields(row, select) : null;
       },
       findFirst: async ({ where }) => users.find(user => user.email?.toLowerCase() === where.email.equals) ?? null,
+      update: async ({where,data}) => {const row=users.find(user=>user.id===where.id);Object.assign(row,data);return row;},
       create: async ({ data, select }) => {
         const row = { ...data, id: randomUUID(), status: 'ACTIVE' };
         users.push(row);

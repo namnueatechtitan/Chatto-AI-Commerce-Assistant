@@ -125,7 +125,7 @@ export class LineWebhooksService {
       // Keep the same room on a new interaction. Never override human/handover state.
       if (!customer.isBlocked && ["RESOLVED", "CLOSED"].includes(conversation.status)) {
         conversation = await db.conversation.update({ where: { id: conversation.id, merchantId: context.merchantId },
-          data: { status: "AI_ACTIVE", ownerType: null, assignedStaffId: null } });
+          data: { status: "AI_ACTIVE", ownerType: null, assignedStaffId: null, controlRevision: { increment: 1 } } });
       }
       const message = await db.message.create({ data: { merchantId: context.merchantId, conversationId: conversation.id,
         senderType: "CUSTOMER", messageType: "TEXT", content: event.message.text, externalMessageId: event.message.id,
@@ -157,7 +157,7 @@ export class LineWebhooksService {
         status: handover ? "HANDOVER_REQUESTED" : "AI_ACTIVE",
         customer: { merchantId: job.merchantId, channelId: job.channelId, isBlocked: false }, channel: { merchantId: job.merchantId } } } });
     const metadata = message?.metadata as { line?: { sourceWebhookEventId?: unknown } } | null;
-    if (!event || !message || metadata?.line?.sourceWebhookEventId !== job.eventId ||
+    if (!event || event.processedAt || !message || metadata?.line?.sourceWebhookEventId !== job.eventId ||
       (event.rawPayload as { revision?: unknown })?.revision !== job.revision)
       throw new BadRequestException("Invalid LINE processing context");
     return { event, message };

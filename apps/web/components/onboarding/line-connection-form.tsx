@@ -23,8 +23,8 @@ const connectedMessage = "LINE OA ของคุณพร้อมใช้ง�
 const confirmationMessage = (channel: LineChannelMetadata) => lineConnected(channel) ? connectedMessage : readyMessage;
 const accessFailure = (error: unknown) => error instanceof LineApiError && [401, 403, 404].includes(error.status);
 
-export function LineConnectionForm({ skipHref, webhookPrefix, merchantId, canEdit }: {
-  skipHref: string; webhookPrefix: string | null; merchantId: string; canEdit: boolean;
+export function LineConnectionForm({ skipHref, webhookPrefix, merchantId, canEdit, embedded=false, onChanged }: {
+  skipHref: string; webhookPrefix: string | null; merchantId: string; canEdit: boolean; embedded?:boolean; onChanged?:()=>void;
 }) {
   const router = useRouter();
   const form = useRef<HTMLFormElement>(null);
@@ -119,10 +119,12 @@ export function LineConnectionForm({ skipHref, webhookPrefix, merchantId, canEdi
   function update(channel: LineChannelMetadata) {
     setConfiguration(previous => ({ current: channel.status === "DISCONNECTED" ? null : channel,
       history: channel.status === "DISCONNECTED" ? [channel, ...previous.history.filter(item => item.id !== channel.id)] : previous.history }));
+    onChanged?.();
     if (lineConnected(channel) || channel.status === "DISCONNECTED") router.refresh();
   }
   async function action(kind: "verify" | "disconnect") {
     if (!writable || !current || mutationInProgress.current) return;
+    if(kind==="disconnect"&&!window.confirm("ยืนยันยกเลิกการเชื่อมต่อ LINE OA ใน Chatto? ระบบจะหยุดส่งข้อความผ่านบัญชีนี้และเก็บประวัติเดิมไว้"))return;
     mutationInProgress.current = true;
     configurationGeneration.current++;
     setBusy(true); setMessage(""); setErrorMessage(""); setVisible(hiddenFields);
@@ -283,13 +285,13 @@ export function LineConnectionForm({ skipHref, webhookPrefix, merchantId, canEdi
         {current?.status === "WEBHOOK_PENDING" && <p className={styles.savedHint}>กำลังรอ LINE ยืนยัน Webhook หน้านี้จะตรวจสอบสถานะอัตโนมัติ คุณกลับจากหน้า LINE แล้วดูผลที่นี่ได้</p>}
       </section>
       <div className={styles.management}>
-        <Link className={styles.secondary} href={skipHref}>ข้ามไปก่อน</Link>
+        {!embedded&&<Link className={styles.secondary} href={skipHref}>ข้ามไปก่อน</Link>}
       </div>
       <div className={styles.management}>
         <button className={styles.secondary} type="button" disabled={busy} onClick={() => { setMessage(""); setErrorMessage(""); void load().then(() => router.refresh()); }}>โหลดสถานะใหม่</button>
-        {current?.hasCredentials && !lineWebhookReady(current) && <button className={styles.secondary} type="button" disabled={!writable} onClick={() => void action("verify")}>ตรวจสอบข้อมูล LINE</button>}
+        {current?.hasCredentials && <button className={styles.secondary} type="button" disabled={!writable} onClick={() => void action("verify")}>ตรวจสอบข้อมูล LINE</button>}
         {current && <button className={styles.secondary} type="button" disabled={!writable} onClick={() => void action("disconnect")}>ยกเลิกการเชื่อมต่อ</button>}
-        {connected && <Link className={styles.primary} href={`/onboarding/context?merchantId=${encodeURIComponent(merchantId)}`}>ต่อไป</Link>}
+        {!embedded&&connected && <Link className={styles.primary} href={`/onboarding/context?merchantId=${encodeURIComponent(merchantId)}`}>ต่อไป</Link>}
       </div>
       {!canEdit && <p className={styles.notice}>เฉพาะ Owner ของร้านค้าที่แก้ไขการเชื่อมต่อได้</p>}
     </form>

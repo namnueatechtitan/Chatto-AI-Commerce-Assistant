@@ -3,10 +3,11 @@
 const assert=require('node:assert/strict'),http=require('node:http'),fs=require('node:fs/promises'),path=require('node:path');
 const {spawn}=require('node:child_process');
 const root=path.resolve(__dirname,'../../..'),web=path.join(root,'apps/web');
-const contextOnly=process.env.CHATTO_CONTEXT_UI==='1',dashboardOnly=process.env.CHATTO_DASHBOARD_UI==='1';
-const out=path.join(root,contextOnly?'build/ai-context-ui':dashboardOnly?'build/dashboard-owner-ui':'build/responsive-refactor'),apiPort=4027,webPort=3007,chromePort=contextOnly?9339:dashboardOnly?9341:9337;
+const contextOnly=process.env.CHATTO_CONTEXT_UI==='1',dashboardOnly=process.env.CHATTO_DASHBOARD_UI==='1',sidebarOnly=process.env.CHATTO_SIDEBAR_UI==='1';
+const out=path.join(root,process.env.CHATTO_OWNER_REPORT_UI==='1'?'build/owner-report':sidebarOnly?(process.env.CHATTO_SIDEBAR_BASELINE==='1'?'build/sidebar-redesign/before':'build/sidebar-redesign/after'):contextOnly?'build/ai-context-ui':dashboardOnly?'build/dashboard-owner-ui':'build/responsive-refactor'),apiPort=4027,webPort=3007,chromePort=contextOnly?9339:dashboardOnly?9341:9337;
 const origin='http://localhost:'+webPort;
-const viewports=(dashboardOnly?[[1440,1024],[1280,900],[1024,768],[768,1024],[390,844],[320,900]]:contextOnly?[[1920,1080],[1600,900],[1440,1452],[1440,1139],[1366,768],[1280,800],[1024,768],[768,1024],[430,932],[390,844],[375,812],[320,900]]:[[1920,1080],[1600,900],[1536,864],[1512,982],[1440,900],[1366,768],[1280,800],[1024,768],[768,1024],[390,844]]).filter(([width])=>!process.env.CHATTO_RESPONSIVE_WIDTHS||process.env.CHATTO_RESPONSIVE_WIDTHS.split(',').includes(String(width)));
+const ownerReport=process.env.CHATTO_OWNER_REPORT_UI==='1';
+const viewports=(dashboardOnly?[[1920,1080],[1440,1024],[1280,900],[1024,768],[768,1024],[390,844],[320,900]]:contextOnly?[[1920,1080],[1600,900],[1440,1452],[1440,1139],[1366,768],[1280,800],[1024,768],[768,1024],[430,932],[390,844],[375,812],[320,900]]:[[1920,1080],[1600,900],[1536,864],[1512,982],[1440,900],[1366,768],[1280,800],[1024,768],[768,1024],[390,844]]).filter(([width])=>!process.env.CHATTO_RESPONSIVE_WIDTHS||process.env.CHATTO_RESPONSIVE_WIDTHS.split(',').includes(String(width)));
 const merchant={id:'00000000-0000-4000-8000-000000000071',shopName:'Responsive Fixture Store',slug:'responsive',status:'TRIAL',informationRevision:1,businessCategory:'other',operatingHours:'09:00–18:00',description:'Read-only browser fixture',phone:null,email:null,address:null};
 const user={id:'00000000-0000-4000-8000-000000000072',name:'Responsive Test User',email:'fixture@chatto.invalid',status:'ACTIVE',globalRole:'merchant_user'};
 const memberships=[{merchant,role:{name:'Owner'}},{merchant:{...merchant,id:'00000000-0000-4000-8000-000000000073',shopName:'Second Fixture Store'},role:{name:'Owner'}}];
@@ -17,11 +18,47 @@ const aiDefaults=require('../../api/dist/modules/merchant-ai-settings/merchant-a
 const savedSettings=new Map();let aiSaveFailure=0,aiSaveDelay=0,aiSaveCompletesContext=true;
 let messageFailure=0;const dashboardMessages=new Map(),messageRequests=[];
 const aiEnabled=new Map();let activationFailure=0,activationDelay=0,activationReadDelay=0,activationWrites=0,activationConflict=false,activationPostResult=null;
+const storeProfiles=new Map();let profileFailure=0,profileDelay=0;
+if(ownerReport)for(const m of memberships)storeProfiles.set(m.merchant.id,{displayName:'OA '+m.merchant.shopName,pictureUrl:null});
 function progress(){let prior=true,assigned=false;const ids=['account','session','store','line','context','activation'],values=[true,true,readiness.store,readiness.line,readiness.context,readiness.activation];const steps=ids.map((id,index)=>{const done=prior&&values[index];prior=done;const state=done?'completed':assigned?'pending':'current';if(!done)assigned=true;return{id,state};});const completedSteps=steps.filter(s=>s.state==='completed').length;return{steps,completedSteps,progress:Math.round(completedSteps/6*100),complete:completedSteps===6};}
 const api=http.createServer(async(request,response)=>{
  response.setHeader('Content-Type','application/json');response.setHeader('Cache-Control','no-store');
  const url=new URL(request.url,'http://127.0.0.1:'+apiPort);
  const json=value=>response.end(JSON.stringify(value));
+ // Full chat legitimately acknowledges a visible message. Keep unrelated writes denied.
+ if(request.method==='POST'&&/^\/conversations\/management\/[^/]+\/read$/.test(url.pathname)){
+  const id=url.searchParams.get('merchantId');if(!memberships.some(m=>m.merchant.id===id)||url.pathname.split('/')[3]!==id){response.writeHead(404);return json({});}
+  return json({read:true});
+ }
+ if(url.pathname.startsWith('/conversations/management/')&&request.method==='GET'){
+  const id=url.searchParams.get('merchantId');if(!memberships.some(m=>m.merchant.id===id)){response.writeHead(404);return json({});}
+  if(messageFailure){response.writeHead(messageFailure);return json({});}
+  const issue={id,conversationId:id,displayName:id===merchant.id?'Customer Alpha':'Customer Beta',pictureUrl:null,reason:'Recorded issue',summary:'Recorded summary',status:'OPEN',createdAt:'2026-12-02T06:19:00Z',updatedAt:'2026-12-02T06:19:00Z',assigneeName:null,canTakeover:false};
+  if(url.pathname.endsWith('/stats'))return json({merchantId:id,total:1,unread:1});
+  if(url.pathname.endsWith('/issues'))return json({merchantId:id,total:1,page:1,pageSize:15,pages:1,counts:{all:1,waiting:1,handling:0,resolved:0},items:[issue]});
+  if(url.pathname.split('/').at(-1)!==id){response.writeHead(404);return json({});}
+  return json({merchantId:id,conversationId:id,status:'HANDOVER_REQUESTED',favorite:false,customer:{customerId:id,displayName:issue.displayName,pictureUrl:null,email:null,phone:null},assignee:null,members:[],notes:[],issue,permissions:{canTakeover:false,canSend:false,canAssign:false,canNote:false,canResolveIssue:false}});
+ }
+ if(url.pathname==='/conversations'){
+  const id=url.searchParams.get('merchantId');
+  if(!memberships.some(m=>m.merchant.id===id)){response.writeHead(404);return json({});}
+  if(messageFailure){response.writeHead(messageFailure);return json({});}
+  const room={conversationId:id,customerId:id,channelId:channel.id,channel:'LINE',status:'HANDOVER_REQUESTED',displayName:id===merchant.id?'Customer Alpha':'Customer Beta',pictureUrl:null,lastMessageAt:'2026-12-02T06:19:00Z',lastMessage:{id:id,senderType:'CUSTOMER',content:id===merchant.id?'Alpha message':'Beta message',timestamp:'2026-12-02T06:19:00Z',deliveryStatus:null}};
+  if(url.searchParams.get('search')&&!room.displayName.toLowerCase().includes(url.searchParams.get('search').toLowerCase()))return json({items:[],nextCursor:null});
+  return json({items:[room],nextCursor:null});
+ }
+ if(/^\/conversations\/[^/]+\/messages$/.test(url.pathname)){
+  const id=url.searchParams.get('merchantId');
+  if(!memberships.some(m=>m.merchant.id===id)){response.writeHead(404);return json({});}
+  return json({conversationId:id,customer:{customerId:id,displayName:id===merchant.id?'Customer Alpha':'Customer Beta',pictureUrl:null},status:'HANDOVER_REQUESTED',items:[{id:id,senderType:'CUSTOMER',content:id===merchant.id?'Alpha message':'Beta message',timestamp:'2026-12-02T06:19:00Z',deliveryStatus:null},{id:id+'-ai',senderType:'AI',content:'Recorded AI response',timestamp:'2026-12-02T06:20:00Z',deliveryStatus:'delivered'}],nextCursor:null});
+ }
+ if(url.pathname.endsWith('/line-channel/profile')){
+  const id=url.pathname.split('/')[2];
+  if(!memberships.some(m=>m.merchant.id===id)){response.writeHead(404);return json({});}
+  if(profileDelay)await new Promise(resolve=>setTimeout(resolve,profileDelay));
+  if(profileFailure){response.writeHead(profileFailure);return json({});}
+  return json({merchantId:id,channelId:channel.id,displayName:null,pictureUrl:null,basicId:null,updatedAt:null,...storeProfiles.get(id)});
+ }
  if(/\/merchants\/[^/]+\/activation(?:\/readiness)?$/.test(url.pathname)){
   const id=url.pathname.split('/')[2],member=memberships.find(m=>m.merchant.id===id);
   if(!member){response.writeHead(404);return json({});}
@@ -54,7 +91,7 @@ const api=http.createServer(async(request,response)=>{
  }
  if(request.method!=='GET'){mutationRequests++;response.writeHead(403);response.end('{}');return;}
  if(url.pathname==='/auth/profile')return json({user});
- if(url.pathname==='/merchants')return json({memberships:fixtureFresh?[]:memberships});
+ if(url.pathname==='/merchants')return json({memberships:fixtureFresh?[]:sidebarOnly?memberships.map(m=>({...m,role:{name:contextRole}})):memberships});
  if(url.pathname==='/onboarding/status'){
   const selected=contextOnly&&url.searchParams.get('merchantId')===memberships[1].merchant.id?memberships[1].merchant:merchant;
   return json({user,memberships:fixtureFresh?[]:memberships,merchant:fixtureFresh?null:selected,role:fixtureFresh?null:contextRole,...progress(),capabilities:{lineSetup:true,contextSetup:true,activation:false}});
@@ -98,7 +135,7 @@ const measureExpression=`(() => {
  const distortedImages=[...document.images].filter(img=>visible(img)&&img.naturalWidth&&getComputedStyle(img).objectFit!=='cover').filter(img=>Math.abs((img.getBoundingClientRect().width/img.getBoundingClientRect().height)/(img.naturalWidth/img.naturalHeight)-1)>.025).map(img=>img.getAttribute('src')?.split('?')[0]);
  const main=document.querySelector('main'),dashboard=!!document.querySelector('.dashboard-shell');
  const sections=dashboard?[...main.children[0].children].filter(e=>getComputedStyle(e).display==='grid'):[];
- return {path:location.pathname,root:parseFloat(getComputedStyle(document.documentElement).fontSize),viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,horizontalOverflow:document.documentElement.scrollWidth>innerWidth+1,overflow,distortedImages,
+ return {path:location.pathname,root:parseFloat(getComputedStyle(document.documentElement).fontSize),viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,horizontalOverflow:document.documentElement.scrollWidth>innerWidth+1,pageOverflowElements:[...document.querySelectorAll('body *')].filter(e=>e.clientWidth>0&&e.getBoundingClientRect().right>innerWidth+1).slice(0,20).map(e=>({tag:e.tagName,class:String(e.className),right:e.getBoundingClientRect().right,width:e.getBoundingClientRect().width})),overflow,distortedImages,
  heading:measure(document.querySelector('h1')),button:measure(document.querySelector('form button')||document.querySelector('button')),icon:measure(document.querySelector('form button svg')||document.querySelector('header svg')),
  brand:measure(document.querySelector('img[class*="brand"]')),input:measure(document.querySelector('input:not([type="hidden"])')),sidebar:measure(document.querySelector('aside')),navbar:measure(document.querySelector('.dashboard-shell header')),
  desktopColumns:sections.map(e=>getComputedStyle(e).gridTemplateColumns.split(' ').length),card:measure(sections[1]?.children[0]),mainTransform:main?getComputedStyle(main).transform:null,
@@ -110,10 +147,10 @@ const measureExpression=`(() => {
  await fs.mkdir(out,{recursive:true});await new Promise((resolve,reject)=>{api.once('error',reject);api.listen(apiPort,'127.0.0.1',resolve);});
  next=spawn(process.execPath,[path.join(web,'node_modules/next/dist/bin/next'),'start','-p',String(webPort)],{cwd:web,env:{...process.env,NEXT_TELEMETRY_DISABLED:'1',NEXT_BUILD_DIR:process.env.CHATTO_RESPONSIVE_BUILD_DIR||'.next-responsive',API_INTERNAL_BASE_URL:'http://127.0.0.1:'+apiPort,LINE_PUBLIC_WEBHOOK_URL:'https://hooks.chatto.app/webhooks/line'},windowsHide:true,stdio:'ignore'});next.on('error',()=>{});
  await ready(async()=>(await fetch(origin+'/login',{signal:AbortSignal.timeout(2000)})).ok,'production Next server');
- chrome=spawn(process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--remote-debugging-port='+chromePort,'--user-data-dir='+path.join(out,'browser-profile-'+process.pid),'about:blank'],{windowsHide:true,stdio:'ignore'});chrome.on('error',()=>{});
+ chrome=spawn(process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',['--headless=new','--disable-gpu',...(process.platform==='linux'?['--no-sandbox']:[]),'--no-first-run','--no-default-browser-check','--remote-debugging-port='+chromePort,'--user-data-dir='+path.join(out,'browser-profile-'+process.pid),'about:blank'],{windowsHide:true,stdio:'ignore'});chrome.on('error',()=>{});
  await ready(async()=>(await fetch('http://127.0.0.1:'+chromePort+'/json/version',{signal:AbortSignal.timeout(2000)})).ok,'Chrome');
  const target=await(await fetch('http://127.0.0.1:'+chromePort+'/json/new?about:blank',{method:'PUT'})).json();socket=new WebSocket(target.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{socket.addEventListener('open',resolve,{once:true});socket.addEventListener('error',reject,{once:true});});
- let sequence=0;const pending=new Map();socket.addEventListener('message',({data})=>{const message=JSON.parse(data);if(message.id&&pending.has(message.id)){const request=pending.get(message.id);pending.delete(message.id);clearTimeout(request.timeout);message.error?request.reject(Error('CDP command failed')):request.resolve(message.result);}if(message.method==='Runtime.exceptionThrown')errors.push(message.params.exceptionDetails.text);if(message.method==='Runtime.consoleAPICalled'&&message.params.type==='error')errors.push(message.params.args.filter(arg=>typeof arg.value==='string').map(arg=>arg.value).join(' ').slice(0,1000));});
+ let sequence=0;const pending=new Map();socket.addEventListener('message',({data})=>{const message=JSON.parse(data);if(message.id&&pending.has(message.id)){const request=pending.get(message.id);pending.delete(message.id);clearTimeout(request.timeout);message.error?request.reject(Error('CDP command failed')):request.resolve(message.result);}if(message.method==='Runtime.exceptionThrown')errors.push(message.params.exceptionDetails.exception?.description??message.params.exceptionDetails.text);if(message.method==='Runtime.consoleAPICalled'&&message.params.type==='error')errors.push(message.params.args.filter(arg=>typeof arg.value==='string').map(arg=>arg.value).join(' ').slice(0,1000));});
  send=(method,params={})=>new Promise((resolve,reject)=>{const id=++sequence,timeout=setTimeout(()=>{pending.delete(id);reject(Error('CDP timeout: '+method));},20000);pending.set(id,{resolve,reject,timeout});socket.send(JSON.stringify({id,method,params}));});
  evaluate=async expression=>{const result=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});assert.ok(!result.exceptionDetails,'Browser evaluation succeeded');return result.result.value;};
  await send('Page.enable');await send('Runtime.enable');await send('Network.enable');await send('Network.setCacheDisabled',{cacheDisabled:true});
@@ -130,6 +167,7 @@ const measureExpression=`(() => {
     assert.ok(layout.cards.every((card,index)=>!index||card.top>=layout.cards[index-1].bottom),'Cards do not overlap');
    }
    if(['login','onboarding','store','line','dashboard','context','activation'].includes(name)){const image=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});await fs.writeFile(path.join(out,name+'-'+width+'.png'),Buffer.from(image.data,'base64'));}
+   if(ownerReport&&width===1440&&name==='dashboard'){const shot=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(path.join(out,'dashboard-1440-viewport.png'),Buffer.from(shot.data,'base64'));}
    if(width<768&&measured.minInputFont.length)assert.ok(measured.minInputFont.every(size=>size>=16),'Mobile inputs remain readable');
    if(width>=768&&['onboarding','store','line','context','activation'].includes(name)){
     const before=await evaluate("(() => {const brand=document.querySelector('section[aria-label=\"Chatto AI Commerce Assistant\"]'),right=document.querySelector('main > section:last-child'),heading=document.querySelector('h1'),rect=e=>{const r=e.getBoundingClientRect();return {top:r.top,left:r.left,height:r.height};};const contentBottom=Math.max(...[...right.children].map(e=>e.getBoundingClientRect().bottom))+parseFloat(getComputedStyle(right).paddingBottom);return {brand:rect(brand),children:[...brand.children].map(rect),heading:rect(heading),maxScroll:document.documentElement.scrollHeight-innerHeight,rightOverflow:contentBottom-innerHeight};})()");
@@ -154,14 +192,17 @@ const measureExpression=`(() => {
   console.log(JSON.stringify({viewport:width+'x'+height,pagesChecked:routes.length,overflowFailures:results.filter(r=>r.width===width&&r.horizontalOverflow).map(r=>r.name),componentOverflow:results.filter(r=>r.width===width&&r.overflow.length).map(r=>({name:r.name,overflow:r.overflow})),errors:errors.length}));
  }
  if(contextOnly)await require('./ai-context-interactions.cjs')({assert,evaluate,send,navigate,ready,pause,merchant,secondMerchant:memberships[1].merchant,setReadiness:value=>{readiness={...value};},setRole:value=>{contextRole=value;},setSaveFailure:value=>{aiSaveFailure=value;},setSaveDelay:value=>{aiSaveDelay=value;},setSaveCompletesContext:value=>{aiSaveCompletesContext=value;},getSaveCount:()=>mutationRequests,setActivationFailure:value=>{activationFailure=value;},setActivationDelay:value=>{activationDelay=value;},setActivationReadDelay:value=>{activationReadDelay=value;},setActivationConflict:value=>{activationConflict=value;},setActivationPostResult:value=>{activationPostResult=value;},setAiEnabled:(id,value)=>{aiEnabled.set(id,value);readiness.activation=value;},getActivationCount:()=>activationWrites});
- if(dashboardOnly)await require('./dashboard-interactions.cjs')({assert,evaluate,send,navigate,ready,pause,merchant,secondMerchant:memberships[1].merchant,setReadiness:value=>{readiness={...value};},setActivationFailure:value=>{activationFailure=value;},setAiEnabled:(id,value)=>{aiEnabled.set(id,value);readiness.activation=value;},setMessages:(id,value)=>dashboardMessages.set(id,value),setMessageFailure:value=>{messageFailure=value;},getMessageRequests:()=>messageRequests.slice()});
- // Existing alias and first-use state: reads only, no login or writes.
+ if(dashboardOnly&&!sidebarOnly&&!ownerReport)await require('./dashboard-interactions.cjs')({assert,evaluate,send,navigate,ready,pause,merchant,secondMerchant:memberships[1].merchant,setReadiness:value=>{readiness={...value};},setActivationFailure:value=>{activationFailure=value;},setAiEnabled:(id,value)=>{aiEnabled.set(id,value);readiness.activation=value;},setMessages:(id,value)=>dashboardMessages.set(id,value),setMessageFailure:value=>{messageFailure=value;},getMessageRequests:()=>messageRequests.slice()});
+ if(sidebarOnly&&process.env.CHATTO_SIDEBAR_BASELINE!=='1')await require('./sidebar-interactions.cjs')({assert,evaluate,send,navigate,ready,pause,merchant,secondMerchant:memberships[1].merchant,setProfile:(id,value)=>storeProfiles.set(id,value),setProfileFailure:value=>{profileFailure=value;},setProfileDelay:value=>{profileDelay=value;},setRole:value=>{contextRole=value;},screenshot:async name=>{const shot=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:!name.startsWith('drawer')});await fs.writeFile(path.join(out,name+'.png'),Buffer.from(shot.data,'base64'));}});
+ if(ownerReport)await require('./owner-report-interactions.cjs')({assert,evaluate,send,navigate,ready,pause,merchant,secondMerchant:memberships[1].merchant,setMessageFailure:value=>{messageFailure=value;}});
+ if(!ownerReport){ // Existing onboarding alias and first-use regression.
  await navigate('/onboarding/store-information'+query);assert.equal(await evaluate('location.pathname'),'/onboarding/store');
  fixtureFresh=true;readiness={store:false,line:false,context:false,activation:false};await navigate('/onboarding');assert.ok(await evaluate("!document.body.innerText.includes('Responsive Fixture Store')"));fixtureFresh=false;
+ }
  if(!contextOnly)assert.equal(mutationRequests,0,'No unrelated fixture mutations');assert.equal(errors.length,0,'No hydration/runtime errors');
  const failures=results.filter(r=>r.horizontalOverflow||r.overflow.length||r.distortedImages.length||r.brokenImages);
  assert.equal(failures.length,0,'No page overflow or image distortion');
  const desktop=results.filter(r=>r.width>=1200);
- for(const name of ['login','onboarding','store','line','dashboard','context']){const reference=desktop.find(r=>r.name===name&&r.width===1440);if(!reference)continue;for(const result of desktop.filter(r=>r.name===name)){assert.ok(Math.abs(result.root-result.width/90)<.02,'Central desktop scale');assert.equal(result.mainTransform,'none','No document transform');for(const key of ['heading','button','icon','brand','input','sidebar','navbar','card']){if(reference[key]&&result[key]){for(const metric of ['width','font','padding']){if(!reference[key][metric])continue;/* Login logo width also responds to screen height so the mascot remains visible. */if(name==='login'&&key==='brand'&&metric==='width')continue;assert.ok(Math.abs((result[key][metric]/result.root)/(reference[key][metric]/reference.root)-1)<.055,`${name}/${key}/${metric} scales at ${result.width}`);}}}if(name==='dashboard')assert.deepEqual(result.desktopColumns,reference.desktopColumns,'Stable desktop column composition');}}
+ for(const name of ['login','onboarding','store','line','dashboard','context']){if(ownerReport||sidebarOnly)continue;const reference=desktop.find(r=>r.name===name&&r.width===1440);if(!reference)continue;for(const result of desktop.filter(r=>r.name===name)){assert.ok(Math.abs(result.root-result.width/90)<.02,'Central desktop scale');assert.equal(result.mainTransform,'none','No document transform');for(const key of ['heading','button','icon','brand','input','sidebar','navbar','card']){if(name==='dashboard'&&key==='sidebar'){assert.equal(result[key]?.width,281,'Sidebar stays 281px across desktop sizes');continue;}if(reference[key]&&result[key]){for(const metric of ['width','font','padding']){if(!reference[key][metric])continue;if(name==='dashboard'&&metric==='width')continue;/* A fixed 281px rail leaves fluid dashboard content; font and padding still follow the central scale. *//* Login logo width also responds to screen height so the mascot remains visible. */if(name==='login'&&key==='brand'&&metric==='width')continue;assert.ok(Math.abs((result[key][metric]/result.root)/(reference[key][metric]/reference.root)-1)<.055,`${name}/${key}/${metric} scales at ${result.width}`);}}}if(name==='dashboard')assert.deepEqual(result.desktopColumns,reference.desktopColumns,'Stable desktop column composition');}}
  const report={status:'PASS',fixtureOnly:true,databaseAccess:false,mutationRequests,viewports,pages:routes.map(([name,route])=>({name,route})),checks:results.length,runtimeErrors:errors.length,results};await fs.writeFile(path.join(out,'results.json'),JSON.stringify(report,null,2));console.log(JSON.stringify({status:'PASS',checks:results.length,mutationRequests,runtimeErrors:errors.length}));
 })().catch(async error=>{const location=error.stack?.match(/(?:ai-context-interactions|responsive-ui)\.cjs:\d+:\d+/)?.[0];await fs.writeFile(path.join(out,'results.json'),JSON.stringify({status:'FAIL',blocker:error.message,location,results,errors,mutationRequests},null,2));console.log(JSON.stringify({status:'FAIL',blocker:error.message,location}));process.exitCode=1;}).finally(async()=>{if(socket)socket.close();if(chrome&&!chrome.killed)chrome.kill();if(next&&!next.killed)next.kill();api.closeAllConnections();await new Promise(resolve=>api.close(resolve));});

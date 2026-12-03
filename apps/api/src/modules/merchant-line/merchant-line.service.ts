@@ -5,8 +5,13 @@ import { PrismaService } from "../../prisma/prisma.service";
 import { CredentialCipherService } from "../../security/credential-cipher.service";
 import { StoreInformationService } from "../store-information/store-information.service";
 import { ConfigureLineDto } from "./merchant-line.dto";
-import { InvalidLineCredentials, LineProviderAdapter } from "./line-provider.adapter";
+import { InvalidLineCredentials, LineProviderAdapter, type LineBotProfile } from "./line-provider.adapter";
 const inactive: ChannelStatus[] = ["DISCONNECTED", "DISABLED"];
+const PROFILE_TTL = 24 * 60 * 60 * 1000;
+function profileData(profile: LineBotProfile, now = new Date()) {
+  return { channelName: profile.displayName, lineBasicId: profile.basicId, lineProfilePictureUrl: profile.pictureUrl,
+    lineProfileUpdatedAt: now, lineProfileRefreshAfter: new Date(now.getTime() + PROFILE_TTL) };
+}
 function sameCredential(left: string, right: string) {
   const leftBytes = Buffer.from(left, "utf8"), rightBytes = Buffer.from(right, "utf8");
   try { return leftBytes.length === rightBytes.length && timingSafeEqual(leftBytes, rightBytes); }
@@ -90,6 +95,59 @@ export class MerchantLineService {
       });
       return { current: current ? safeMetadata(current) : null, history: history.map(safeMetadata) };
     }, { isolationLevel: "RepeatableRead" }));
+  }
+  private profileSnapshot(userId: string, merchantId: string) {
+    return this.prisma.$transaction(async (db) => {
+      await this.ownership.authorize(userId, merchantId, false, db);
+      const platformId = await this.platform(db);
+      // The partial unique index channels_one_active_line_per_merchant enforces this selection.
+      return db.channel.findFirst({ where: { merchantId, platformId, status: { notIn: inactive } } });
+    }, { isolationLevel: "RepeatableRead" });
+  }
+  profile(userId: string, merchantId: string) {
+    return this.safe(async () => {
+      const snapshot = await this.profileSnapshot(userId, merchantId);
+      if (snapshot && safeMetadata(snapshot).isConnected &&
+          (!snapshot.lineProfileRefreshAfter || snapshot.lineProfileRefreshAfter <= new Date())) {
+        const now = new Date(), lease = new Date(now.getTime() + 60000);
+        const scope = { id: snapshot.id, merchantId, credentialRevision: snapshot.credentialRevision,
+          status: "CONNECTED" as const, isConnected: true };
+        // Persisted lease deduplicates reads across processes and backs off on provider failure.
+        const claimed = await this.prisma.channel.updateMany({ where: { ...scope,
+          OR: [{ lineProfileRefreshAfter: null }, { lineProfileRefreshAfter: { lte: now } }],
+        }, data: { lineProfileRefreshAfter: lease } });
+        if (claimed.count === 1) {
+          try {
+            const token = this.cipher.decrypt(snapshot.accessTokenEncrypted!, {
+              merchantId, channelId: snapshot.id, field: "channelAccessToken",
+            });
+            const profile = await this.provider.botProfile(token);
+            if (profile.botUserId !== snapshot.lineBotUserId) throw new InvalidLineCredentials();
+            await this.prisma.$transaction(async (db) => {
+              await db.$queryRawUnsafe(
+                "SELECT mu.id FROM merchant_users mu JOIN merchants m ON m.id=mu.merchant_id JOIN roles r ON r.id=mu.role_id WHERE mu.merchant_id=$1::uuid AND mu.user_id=$2::uuid FOR SHARE OF mu,m,r",
+                merchantId, userId,
+              );
+              await this.ownership.authorize(userId, merchantId, false, db);
+              await db.channel.updateMany({ where: { ...scope, lineProfileRefreshAfter: lease }, data: profileData(profile) });
+            });
+          } catch (error) {
+            // Keep cached display data; never change connection state or log credentials/provider bodies.
+            const delay = error instanceof InvalidLineCredentials ? 3600000 : 300000;
+            await this.prisma.channel.updateMany({ where: { ...scope, lineProfileRefreshAfter: lease },
+              data: { lineProfileRefreshAfter: new Date(Date.now() + delay) } });
+          }
+        }
+      }
+      // Reauthorize after network I/O and reread to fence disconnect/rotation and membership revocation.
+      const current = await this.profileSnapshot(userId, merchantId);
+      const available = current && safeMetadata(current).isConnected && current.lineProfileUpdatedAt;
+      return { merchantId, channelId: current?.id ?? null,
+        displayName: available ? current.channelName : null,
+        pictureUrl: available ? current.lineProfilePictureUrl : null,
+        basicId: available ? current.lineBasicId : null,
+        updatedAt: available ? current.lineProfileUpdatedAt : null };
+    });
   }
   configure(userId: string, merchantId: string, input: ConfigureLineDto) {
     return this.safe(() => this.prisma.$transaction(async (db) => {
@@ -179,6 +237,7 @@ export class MerchantLineService {
           status: "WEBHOOK_PENDING", isConnected: false, credentialsVerifiedAt: new Date(),
           webhookVerifiedAt: null, lineBotUserId: verified.botUserId, lineClaimedAt: current.lineClaimedAt ?? new Date(),
           credentialRevision: { increment: 1 },
+          ...(verified.profile ? profileData(verified.profile) : {}),
         } });
         return safeMetadata(channel);
       });
@@ -193,6 +252,8 @@ export class MerchantLineService {
         status: "DISCONNECTED", isConnected: false, credentialRevision: { increment: 1 },
         accessTokenEncrypted: null, channelSecretEncrypted: null, refreshTokenEncrypted: null,
         credentialsVerifiedAt: null, webhookVerifiedAt: null, webhookUrl: null, lineBotUserId: null, lineClaimedAt: null,
+        channelName: "LINE Official Account", lineBasicId: null, lineProfilePictureUrl: null,
+        lineProfileUpdatedAt: null, lineProfileRefreshAfter: null,
       } });
       return safeMetadata(channel);
     }));

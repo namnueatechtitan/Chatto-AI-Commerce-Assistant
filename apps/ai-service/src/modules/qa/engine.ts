@@ -19,6 +19,7 @@ const priceQuestion = /\b(?:price|prices|cost|costs|how much)\b|(?:ราคา|
 const priceFact = /\b(?:price|cost)\b.{0,24}\d|\d[\s,.\d]{0,20}(?:\bTHB\b|\bUSD\b|บาท)|[$฿€£]\s*\d|ราคา.{0,24}\d/iu;
 const promotionQuestion = /\b(?:promotion|promotional|coupon|discount|sale price)\b|(?:โปรโมชั่น|โปรโมชัน|ส่วนลด|คูปอง)/iu;
 const greeting = /^(?:hello|hi|hey|สวัสดี(?:ครับ|ค่ะ|คะ)?)[!?.\s]*$/iu;
+const currentOpeningQuestion=/(?:ตอนนี้|วันนี้|ขณะนี้).{0,40}(?:เปิด|ปิด)|(?:เปิด|ปิด).{0,40}(?:ตอนนี้|วันนี้)|\b(?:open|closed)\b.{0,30}\b(?:now|today)\b|\b(?:now|today)\b.{0,30}\b(?:open|closed)\b/iu;
 const maxGenerationCalls = 4;
 
 export class QaEngine {
@@ -83,7 +84,10 @@ export class QaEngine {
       if (greeting.test(message.trim())) return clarify("CONTEXT_FREE_GREETING");
       if (!this.guardrails.evaluateContext(JSON.stringify(history)).allowed) return handover("UNSAFE_HISTORY");
 
-      const prompt = { question: message, history, language, price_allowed: hasPricePermission };
+      const hours=currentOpeningQuestion.test(message)?request.ai_context.business_hours:undefined;
+      if(currentOpeningQuestion.test(message)&&!hours)return handover("BUSINESS_HOURS_UNAVAILABLE");
+      const prompt = { question: message, history, language, price_allowed: hasPricePermission,
+        ...(hours?{backend_calculated_business_hours_available:true}:{}), };
       const plan = parsePlan(await generate(plannerInstruction, prompt, plannerSchema));
       route = plan.route;
       if (route === "clarify") return clarify("AMBIGUOUS_QUESTION");
@@ -93,6 +97,7 @@ export class QaEngine {
         return handover("MERCHANT_POLICY_DENIED");
       }
       const version = await backend.version(budget.signal);
+      if(hours&&(hours.knowledge_version!==version || Date.now()-Date.parse(hours.evaluated_at)>60000 || Date.parse(hours.evaluated_at)>Date.now()+1000))return handover("STALE_BUSINESS_HOURS");
       const evidence: QaEvidence[] = [];
       if (plan.sql) {
         let result;
@@ -122,6 +127,11 @@ export class QaEngine {
           title: chunk.title,
           text: chunk.chunk_text,
         })));
+        if(hours&&policy.allows_knowledge_evidence){
+          // Current-state answers must copy the request-bound backend calculation.
+          // The ordinary selector, quote binding, policy and revision checks still run.
+          evidence.splice(0,evidence.length,{id:`store-hours:${merchantId}`,sourceId:merchantId,origin:"rag",title:"Backend calculated business hours",text:hours.text});
+        }
       }
       const allowedEvidence = evidence.filter(item =>
         !inventoryQuestion.test(item.text) &&

@@ -36,10 +36,10 @@ test("authorization requires active membership and Owner for writes, and multipl
 test("atomic information revision checks reject concurrent stale writes before FAQ updates",async()=>{
   let revision=1,faqWrites=0,previous=Promise.resolve();
   const tx={
-    $executeRaw:async()=>1,
+    $executeRaw:async()=>1,$executeRawUnsafe:async()=>1,
     merchantUser:{findUnique:async()=>owner},
-    merchant:{updateMany:async({where})=>{if(where.informationRevision!==revision)return{count:0};revision++;return{count:1};},findUniqueOrThrow:async()=>({...store,informationRevision:revision})},
-    knowledgeBaseDocument:{findMany:async()=>[],updateMany:async()=>{faqWrites++;}},
+    merchant:{updateMany:async({where})=>{if(where.informationRevision!==revision)return{count:0};revision++;return{count:1};},findUniqueOrThrow:async()=>({...store,timeZone:'Asia/Bangkok',informationRevision:revision})},
+    knowledgeBaseDocument:{findMany:async()=>[],updateMany:async()=>{faqWrites++;},upsert:async()=>({})},aiActionLog:{create:async()=>({})},
   };
   const prisma={$transaction:callback=>{const request=previous.then(()=>callback(tx));previous=request.catch(()=>{});return request;}};
   const info=new StoreInformationService(prisma,{});

@@ -44,7 +44,7 @@ export class LocalKnowledgeService {
         : [];
       const knowledge = policy.allows_knowledge_evidence
         ? await db.knowledgeBaseDocument.findMany({
-            where: { merchantId, type: "faq", status: "ACTIVE" },
+            where: { merchantId, type: {in:["faq","store_profile"]}, status: "ACTIVE" },
             orderBy: { id: "asc" },
             take: maxDocuments + 1,
             select: { id: true, title: true, content: true, updatedAt: true },

@@ -4,9 +4,14 @@ export interface InboxMessage {
   content: string;
   timestamp: string;
   deliveryStatus: string | null;
+  senderName?: string;
+  messageType?: string;
+  receivedAt?: string;
 }
 export interface InboxCustomer { customerId: string; displayName: string; pictureUrl: string | null }
 export interface InboxConversation extends InboxCustomer {
+  unread?: boolean;
+  favorite?: boolean;
   conversationId: string;
   channelId: string;
   channel: "LINE";

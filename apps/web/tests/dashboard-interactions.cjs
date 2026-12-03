@@ -23,9 +23,11 @@ module.exports=async({assert,evaluate,send,navigate,ready,pause,merchant,secondM
  await click('button[aria-pressed="false"][class*=conversationRow]');await ready(()=>evaluate("document.querySelector('section[aria-label=\"ข้อความที่เลือก\"]').innerText.includes('Customer A Two')"),'real message selection');
  await fill('input[aria-label="ค้นหาลูกค้าหรือข้อความ"]','Customer A One');assert.equal(await evaluate("document.querySelectorAll('button[class*=conversationRow]').length"),1);
  await fill('input[aria-label="ค้นหาลูกค้าหรือข้อความ"]','');
+ await send('Emulation.setDeviceMetricsOverride',{width:1024,height:768,deviceScaleFactor:1,mobile:false});
  await click('button[aria-label="เปิดเมนูร้านค้า"]');await ready(()=>evaluate("!!document.querySelector('[role=dialog][aria-label=\"เมนูร้านค้า\"]')"),'menu drawer');
- assert.ok(await evaluate(`[...document.querySelectorAll('[role=dialog] a')].every(a=>new URL(a.href).searchParams.get('merchantId')===${JSON.stringify(merchant.id)})`));
+ assert.ok(await evaluate(`[...document.querySelectorAll('[role=dialog] a')].every(a=>new URL(a.href).pathname==='/merchants/${merchant.id}'||new URL(a.href).searchParams.get('merchantId')===${JSON.stringify(merchant.id)})`));
  await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await ready(()=>evaluate("!document.querySelector('[role=dialog][aria-label=\"เมนูร้านค้า\"]')"),'Escape closes drawer');
+ await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1024,deviceScaleFactor:1,mobile:false});
  await evaluate(`globalThis.tenantLeak=false;globalThis.observer=new MutationObserver(()=>{if(document.querySelector('#messages-merchant')?.value===${JSON.stringify(secondMerchant.id)}&&document.body.innerText.includes('A scoped message'))globalThis.tenantLeak=true;});observer.observe(document.body,{childList:true,subtree:true,characterData:true});true`);
  await selectMerchant(secondMerchant.id);await ready(()=>evaluate("document.body.innerText.includes('B scoped message only')"),'B scoped messages');
  assert.ok(!await evaluate('globalThis.tenantLeak'));assert.ok(!await evaluate("document.body.innerText.includes('A scoped message')"));assert.equal(getMessageRequests().at(-1),secondMerchant.id);await evaluate('observer.disconnect();true');

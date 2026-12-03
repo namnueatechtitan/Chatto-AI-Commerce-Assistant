@@ -162,7 +162,12 @@ const MerchantChatRequestShapeSchema = z.strictObject({
   "policy_denied": z.boolean(),
   "vector_sync_allowed": z.literal(false),
   "merchant_settings": SettingsSchema,
-  "conversation_history": z.array(HistorySchema).min(0).max(12)
+  "conversation_history": z.array(HistorySchema).min(0).max(12),
+  // Request-bound, backend calculated facts. Never stored in vector caches.
+  "business_hours": z.strictObject({
+    text: z.string().min(1).max(1200), knowledge_version: RevisionSchema,
+    evaluated_at: TimestampSchema,
+  }).optional()
 }),
   "purpose": z.literal("chat_line"),
   "response_class": z.literal("merchant_qa")

@@ -3272,6 +3272,16 @@ Original M BGE1024/L2/cache/inflight/batch3, chunker/Thai/cosine/BM25/RRF/hybrid
               },
               "minItems": 0,
               "maxItems": 12
+            },
+            "business_hours": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "text": { "type": "string", "minLength": 1, "maxLength": 1200 },
+                "knowledge_version": { "$ref": "#/$defs/Revision" },
+                "evaluated_at": { "$ref": "#/$defs/Timestamp" }
+              },
+              "required": ["text", "knowledge_version", "evaluated_at"]
             }
           },
           "required": [

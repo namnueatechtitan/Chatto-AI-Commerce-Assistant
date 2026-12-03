@@ -3,10 +3,12 @@ import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
 import { MerchantsService } from "../merchants.module";
 import { CreateOnboardingStoreDto, FaqDto, StoreInformationDto, UpdateStoreInformationDto } from "./store-information.dto";
+import { openingStatus, scheduleText, validateSchedule, validateTimeZone } from "./business-hours";
+import { createHash } from "node:crypto";
 
 export const informationSelect = {
   id: true, shopName: true, businessCategory: true, operatingHours: true, description: true,
-  phone: true, email: true, address: true, informationRevision: true, status: true,
+  phone: true, email: true, address: true, informationRevision: true, status: true,createdAt:true,businessSchedule:true,timeZone:true,publicContacts:true,
 } as const;
 export function storeInformationReady(store: { shopName: string; businessCategory: string | null; operatingHours: string | null; status: string }, role: string): boolean {
   return role === "Owner" && ["ACTIVE", "TRIAL"].includes(store.status) &&
@@ -72,12 +74,29 @@ export class StoreInformationService {
   }
   update(userId: string, merchantId: string, input: UpdateStoreInformationDto) {
     return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe("SELECT pg_advisory_xact_lock(hashtext($1))","merchant-line:"+merchantId.toLowerCase());
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${merchantId}))`;
       await this.authorize(userId, merchantId, true, tx);
-      const result = await tx.merchant.updateMany({ where: { id: merchantId, informationRevision: input.revision }, data: { ...this.data(input), informationRevision: { increment: 1 } } });
+      const current=await tx.merchant.findUniqueOrThrow({where:{id:merchantId}});
+      const zone=input.timeZone??current.timeZone;
+      validateTimeZone(zone);
+      const schedule=input.businessSchedule===undefined ? current.businessSchedule : input.businessSchedule;
+      const hours=schedule ? scheduleText(validateSchedule(schedule,zone)) : input.operatingHours;
+      const contacts=input.publicContacts??current.publicContacts;
+      if(contacts && (typeof contacts!=="object" || Array.isArray(contacts) || Object.entries(contacts).some(([key,value])=>!["phone","email","address"].includes(key)||typeof value!=="boolean")))throw new BadRequestException("Invalid public contacts");
+      const result = await tx.merchant.updateMany({ where: { id: merchantId, informationRevision: input.revision }, data: { ...this.data(input),operatingHours:hours,
+        businessSchedule:schedule ? validateSchedule(schedule,zone) as unknown as Prisma.InputJsonObject : Prisma.DbNull,timeZone:zone,publicContacts:contacts??Prisma.DbNull, informationRevision: { increment: 1 } } });
       if (result.count !== 1) throw new ConflictException("Store information changed. Reload before saving again.");
       await this.saveFaqs(tx, merchantId, input.faqs);
+      const visible=(contacts??{}) as Record<string,boolean>;
+      const content=[`ชื่อธุรกิจ: ${input.shopName}`,`หมวดหมู่: ${input.businessCategory}`,input.description?`รายละเอียด: ${input.description}`:"",`เวลาทำการ (${zone}): ${hours}`,
+        ...(["phone","email","address"] as const).filter(key=>visible[key]===true&&input[key]).map(key=>`${{phone:"โทรศัพท์",email:"อีเมล",address:"ที่อยู่"}[key]}: ${input[key]}`)].filter(Boolean).join("\n");
+      const digest=createHash("sha256").update("chatto-store-profile:"+merchantId).digest("hex");
+      const documentId=`${digest.slice(0,8)}-${digest.slice(8,12)}-4${digest.slice(13,16)}-a${digest.slice(17,20)}-${digest.slice(20,32)}`;
+      await tx.knowledgeBaseDocument.upsert({where:{id:documentId},create:{id:documentId,merchantId,type:"store_profile",title:"ข้อมูลร้านและเวลาทำการ",content,status:"ACTIVE"},update:{content,status:"ACTIVE"}});
+      await tx.aiActionLog.create({data:{merchantId,actionType:"STORE_INFORMATION_UPDATED",status:"EXECUTED",inputJson:{actorUserId:userId,revision:input.revision+1,fields:["business_information","business_hours","public_contacts"]}}});
       return { ...await this.readInTransaction(tx, merchantId), canEdit: true };
     });
   }
+  async status(userId:string,merchantId:string){await this.authorize(userId,merchantId);const row=await this.prisma.merchant.findUniqueOrThrow({where:{id:merchantId},select:{businessSchedule:true,timeZone:true}});return openingStatus(row.businessSchedule,row.timeZone);}
 }

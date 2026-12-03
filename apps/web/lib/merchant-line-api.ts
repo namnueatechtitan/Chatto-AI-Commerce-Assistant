@@ -10,6 +10,10 @@ export interface LineChannelMetadata {
   issue: string | null;
 }
 export interface LineConfiguration { current: LineChannelMetadata | null; history: LineChannelMetadata[] }
+export interface LineStoreProfile {
+  merchantId: string; channelId: string | null; displayName: string | null;
+  pictureUrl: string | null; basicId: string | null; updatedAt: string | null;
+}
 type LineConflict = "ASSOCIATION_UNAVAILABLE" | "CHANNEL_CHANGE_REQUIRES_DISCONNECT" | "CREDENTIALS_REQUIRED";
 export class LineApiError extends Error {
   constructor(public readonly status: number, reason?: LineConflict) {
@@ -46,6 +50,7 @@ async function request<T>(merchantId: string, suffix = "", init?: RequestInit): 
   return response.json() as Promise<T>;
 }
 export const readLineConfiguration = (merchantId: string, signal?: AbortSignal) => request<LineConfiguration>(merchantId, "", { signal });
+export const readLineStoreProfile = (merchantId: string, signal?: AbortSignal) => request<LineStoreProfile>(merchantId, "/profile", { signal });
 export const configureLine = (merchantId: string, input: { externalChannelId?: string; channelSecret?: string; channelAccessToken?: string; expectedRevision: number }) =>
   request<LineChannelMetadata>(merchantId, "", { method: "PUT", body: JSON.stringify(input) });
 export function changeLine(merchantId: string, channel: LineChannelMetadata, action: "verify" | "disconnect") {

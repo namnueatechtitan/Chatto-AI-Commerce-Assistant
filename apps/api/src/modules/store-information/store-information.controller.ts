@@ -7,6 +7,8 @@ import { StoreInformationService } from "./store-information.service";
 @Controller("merchants/:merchantId/information")
 export class StoreInformationController {
   constructor(private readonly sessions: AuthSessionService, private readonly information: StoreInformationService) {}
+  @Get("opening-status") @Header("Cache-Control","private, no-store")
+  async status(@Req()request:Request,@Param("merchantId",ParseUUIDPipe)merchantId:string){const{user}=await this.sessions.profile(readCookie(request,SESSION_COOKIE));return this.information.status(user.id,merchantId);}
   @Get() @Header("Cache-Control", "no-store")
   async read(@Req() request: Request, @Param("merchantId", ParseUUIDPipe) merchantId: string) {
     const { user } = await this.sessions.profile(readCookie(request, SESSION_COOKIE));

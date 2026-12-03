@@ -125,10 +125,10 @@ test('mock LINE verification binds token/channel/secret/bot without secrets in U
   const provider = new LineProviderAdapter(async (url, init) => {
     calls.push({ url, init });
     const payload = url.endsWith('/verify') ? { client_id: input.externalChannelId, expires_in: 100 } :
-      url.endsWith('/token') ? { access_token: 'ephemeral-mock-only', token_type: 'Bearer' } : { userId: botUserId };
+      url.endsWith('/token') ? { access_token: 'ephemeral-mock-only', token_type: 'Bearer' } : { userId: botUserId, displayName: 'Test OA' };
     return Response.json(payload);
   });
-  assert.deepEqual(await provider.verify(input), { botUserId });
+  assert.deepEqual(await provider.verify(input), { botUserId, profile: { botUserId, displayName: 'Test OA', basicId: null, pictureUrl: null } });
   assert.equal(calls.length, 3);
   for (const call of calls) { assert.ok(!call.url.includes('?')); assert.equal(call.init.redirect, 'error'); }
   assert.equal(calls[0].init.method, 'POST');

@@ -11,6 +11,7 @@ export interface Merchant {
 export interface MerchantMembership {
   merchant: Merchant;
   role: { name: string };
+  permissions?: Record<string, boolean>;
 }
 
 async function merchantRequest(path: string): Promise<Response> {

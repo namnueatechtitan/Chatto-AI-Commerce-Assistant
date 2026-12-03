@@ -1,5 +1,5 @@
 "use client";
-import { ArrowLeft, LockKeyhole, Search, Send } from "lucide-react";
+import { ArrowLeft, Search } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useConversationHistory, useConversationInbox } from "../../hooks/use-conversation-inbox";
 import type { ConversationOwnership } from "../../lib/dashboard-model";
@@ -7,15 +7,18 @@ import type { InboxConversation } from "../../types/inbox";
 import { CustomerAvatar, OwnershipBadge } from "./conversation-workspace";
 import { LiveMessagesError } from "./LiveMessagesError";
 import styles from "./merchant-dashboard.module.css";
+import { useConversationActions, useManagedConversation } from "../../hooks/use-conversation-management";
+import { HumanMessageComposer } from "../conversations/human-message-composer";
+import { ConversationControl } from "../conversations/conversation-control";
 
 function ownership(status: string): ConversationOwnership | undefined {
   return status === "AI_ACTIVE" ? "AI" : status === "HANDOVER_REQUESTED" ? "WAITING_HANDOVER" : status === "HUMAN_ACTIVE" ? "HUMAN" : undefined;
 }
 function timestamp(value: string) {
-  return new Intl.DateTimeFormat("th-TH", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
+  return new Intl.DateTimeFormat("th-TH", { timeZone: "Asia/Bangkok", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
 }
 const deliveryLabels: Record<string, string> = {
-  reserved: "สร้างแล้ว รอส่ง", sending: "กำลังส่ง", delivered: "ส่งสำเร็จ",
+  reserved: "สร้างแล้ว รอส่ง", sending: "กำลังส่ง", delivered: "LINE รับข้อความแล้ว",
   rejected: "ส่งไม่สำเร็จ", unknown: "ยังยืนยันการส่งไม่ได้", suppressed: "ระงับการส่ง",
 };
 
@@ -23,6 +26,8 @@ function HistoryPanel({ merchantId, room, merchantName, onBack }: {
   merchantId: string; room: InboxConversation; merchantName: string; onBack: () => void;
 }) {
   const history = useConversationHistory(merchantId, room.conversationId);
+  const detail = useManagedConversation(merchantId, room.conversationId);
+  const actions = useConversationActions(merchantId, room.conversationId);
   const body = useRef<HTMLDivElement>(null), viewport = useRef<{ height: number; top: number } | null>(null);
   const nearBottom = useRef(true), previousLast = useRef<string | undefined>(undefined);
   const lastId = history.messages.at(-1)?.id;
@@ -42,7 +47,7 @@ function HistoryPanel({ merchantId, room, merchantName, onBack }: {
       <CustomerAvatar message={{ customerAvatar: customer.pictureUrl ?? undefined }} />
       <div className={styles.customerHeading}><strong>{customer.displayName}</strong><span><span className={styles.lineBadge}>LINE</span></span></div>
       <OwnershipBadge ownership={ownership(history.status ?? room.status)} />
-      <button className={styles.primaryButton} disabled title="ระบบรับช่วงต่อยังไม่พร้อมใช้งาน">รับช่วงต่อ</button>
+      {detail.data && <ConversationControl data={detail.data} />}
     </header>
     <div className={styles.chatBody} ref={body} onScroll={event => {
       const element = event.currentTarget;
@@ -58,27 +63,31 @@ function HistoryPanel({ merchantId, room, merchantName, onBack }: {
           {!history.messages.length && <p className={styles.dateLabel}>ยังไม่มีข้อความที่บันทึกไว้</p>}
           {history.messages.map(message => <div data-message-id={message.id} data-sender={message.senderType}
             className={message.senderType === "CUSTOMER" ? styles.inbound : message.senderType === "SYSTEM" ? styles.systemMessage : styles.outbound} key={message.id}>
-            <span>{message.senderType === "CUSTOMER" ? customer.displayName : message.senderType === "AI" ? "AI" : message.senderType === "MERCHANT" ? `${merchantName} · แอดมิน` : "ระบบ"}</span>
+            <span>{message.senderType === "CUSTOMER" ? customer.displayName : message.senderType === "AI" ? "AI" : message.senderType === "MERCHANT" ? `${message.senderName || merchantName} · แอดมิน` : "ระบบ"}</span>
             <p>{message.content}</p>
             <time dateTime={message.timestamp}>{timestamp(message.timestamp)}</time>
             {message.deliveryStatus && <small className={styles.deliveryStatus} data-delivery={message.deliveryStatus}>{deliveryLabels[message.deliveryStatus] ?? message.deliveryStatus}</small>}
           </div>)}
         </>}
     </div>
-    <form className={styles.composer} onSubmit={event => event.preventDefault()}>
-      <label htmlFor="inbox-draft"><LockKeyhole size={15} aria-hidden="true" />การตอบข้อความโดยแอดมินยังไม่พร้อมใช้งาน</label>
-      <textarea id="inbox-draft" rows={2} disabled placeholder="ยังไม่สามารถส่งข้อความจากหน้านี้ได้" />
-      <div><small>แสดงเฉพาะประวัติที่ระบบบันทึกไว้</small><button className={styles.primaryButton} disabled type="submit">ส่ง<Send size={15} /></button></div>
-    </form>
+    {actions.error && <p role="alert">{actions.error}</p>}
+    <HumanMessageComposer merchantId={merchantId} conversationId={room.conversationId} canSend={detail.data?.permissions.canSend ?? false} />
   </section>;
 }
 
-export function ConversationInbox({ merchantId, merchantName, feed, search, onSearch }: {
+function ConversationSummary({ merchantId, conversationId }: { merchantId: string; conversationId?: string }) {
+  const detail = useManagedConversation(conversationId ? merchantId : null, conversationId ?? "");
+  return <aside className={styles.conversationSummary} aria-label="สรุปการสนทนา"><h3>สรุปแชท</h3><p>{!conversationId ? "เลือกการสนทนาเพื่อดูข้อมูล" : detail.error ? detail.error.message : detail.isLoading ? "กำลังโหลดสรุป…" : detail.data?.issue?.summary || "ยังไม่มีสรุปการสนทนาที่บันทึกไว้"}</p>{detail.data?.issue?.summary && <small>สรุปที่บันทึกไว้ อาจไม่รวมข้อความล่าสุด</small>}<dl><div><dt>สินค้า</dt><dd>ยังไม่มีข้อมูล</dd></div><div><dt>ออเดอร์</dt><dd>ยังไม่มีข้อมูล</dd></div><div><dt>พัสดุ</dt><dd>ยังไม่มีข้อมูล</dd></div></dl></aside>;
+}
+
+export function ConversationInbox({ merchantId, merchantName, feed, search, onSearch, requestedRoom }: {
   merchantId: string; merchantName: string; feed: ReturnType<typeof useConversationInbox>;
   search: string; onSearch: (value: string) => void;
+  requestedRoom?: string | null;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null), [detailOpen, setDetailOpen] = useState(false);
   const selected = feed.items.find(room => room.conversationId === selectedId) ?? feed.items[0];
+  useEffect(() => { if (requestedRoom) { setSelectedId(requestedRoom); setDetailOpen(true); } }, [requestedRoom]);
   useEffect(() => {
     if (!selectedId && feed.items[0]) setSelectedId(feed.items[0].conversationId);
   }, [selectedId, feed.items]);
@@ -100,5 +109,6 @@ export function ConversationInbox({ merchantId, merchantName, feed, search, onSe
       </div>
     </section>
     {selected ? <HistoryPanel key={selected.conversationId} merchantId={merchantId} room={selected} merchantName={merchantName} onBack={() => setDetailOpen(false)} /> : <p className={styles.empty}>เลือกการสนทนาเพื่อดูประวัติ</p>}
+    <ConversationSummary merchantId={merchantId} conversationId={selected?.conversationId} />
   </div>;
 }

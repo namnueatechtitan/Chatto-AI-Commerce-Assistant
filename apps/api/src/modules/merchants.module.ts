@@ -10,6 +10,8 @@ import { AuthSessionService, SESSION_COOKIE } from "../auth/auth-session.service
 import { readCookie, requireWebOrigin } from "../auth/auth-http";
 import { PrismaService } from "../prisma/prisma.service";
 
+import { effectivePermissions, permissionKeys, requireMerchantPermission, type MerchantPermission } from "./store-information/merchant-permissions";
+
 const OWNER_ROLE_NAME = "Owner";
 // A stable ID prevents duplicate Owner roles during concurrent first-time creation.
 const OWNER_ROLE_ID = "6426c563-47cc-4c54-a827-b307c10f7263";
@@ -27,12 +29,15 @@ export class CreateMerchantDto {
 export class MerchantsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  findForUser(userId: string) {
-    return this.prisma.merchantUser.findMany({
+  async findForUser(userId: string) {
+    const rows = await this.prisma.merchantUser.findMany({
       where: { userId, status: "ACTIVE" },
-      select: { merchant: { select: merchantSelect }, role: { select: { name: true } } },
+      select: { merchant: { select: merchantSelect }, role: { select: { id:true, name: true } } },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
+    return Promise.all(rows.map(async row=>({...row, permissions:row.role.name==="Owner"
+      ? Object.fromEntries(permissionKeys.map(key=>[key,true]))
+      : row.role.name==="Staff" ? await effectivePermissions(this.prisma,row.merchant.id,row.role.id) : {}})));
   }
 
   findOwnedByUser(userId: string) {
@@ -49,7 +54,8 @@ export class MerchantsService {
     });
   }
 
-  async findForMember(userId: string, merchantId: string) {
+  async findForMember(userId: string, merchantId: string, permission?:MerchantPermission) {
+    if(permission) await requireMerchantPermission(this.prisma,userId,merchantId,permission);
     const membership = await this.prisma.merchantUser.findUnique({
       where: { merchantId_userId: { merchantId, userId } },
       select: { status: true, merchant: { select: merchantSelect }, role: { select: { name: true } } },

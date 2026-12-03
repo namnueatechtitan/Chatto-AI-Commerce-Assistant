@@ -1,56 +1,49 @@
 "use client";
 import { RefreshCw } from "lucide-react";
+import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { useCustomerIssues } from "../../hooks/use-conversation-management";
 import { useDashboardReadiness } from "../../hooks/use-dashboard-readiness";
 import { useConversationInbox } from "../../hooks/use-conversation-inbox";
-import { useLatestMessages } from "../../hooks/useLatestMessages";
-import { useEffect, useState } from "react";
-import { messageTrend, previewConversations, previewOrders } from "../../lib/dashboard.mock";
 import { useDashboardMerchant } from "./dashboard-shell";
-import { DashboardWelcome, BusinessMetricStrip, HandoverQueueCard, LineChannelCard } from "./dashboard-overview";
-import { ConversationWorkspace } from "./conversation-workspace";
 import { ConversationInbox } from "./conversation-inbox";
-import { MessageOverviewChart } from "./message-overview-chart";
-import { RecentOrdersCard } from "./recent-orders-card";
-import { SystemStatusGrid } from "./system-status-grid";
+import { ReportingOverview, ReportingTrend, CustomerIssues, UnavailableOrders } from "./reporting-overview";
 import styles from "./merchant-dashboard.module.css";
+import design from "./owner-report.module.css";
 
 export function MerchantOwnerDashboard() {
   const { memberships, selected, invalidSelection, selectMerchant } = useDashboardMerchant();
   const merchantId = selected?.merchant.id ?? null;
   const { readiness, loading, error, refresh } = useDashboardReadiness(merchantId);
   const [search, setSearch] = useState("");
-  useEffect(() => setSearch(""), [merchantId]);
-  const feed = useConversationInbox(merchantId, search);
-  const recentMessages = useLatestMessages(merchantId);
-  const router = useRouter(), params = useSearchParams();
-  const preview = params.get("preview") === "1";
-  function previewRoute(id?: string) {
-    const query = new URLSearchParams(params.toString()); query.delete("activation");
-    if (id) { query.set("preview", "1"); query.set("conversation", id); }
-    else if (preview) { query.delete("preview"); query.delete("conversation"); }
-    else query.set("preview", "1");
-    router.replace(`/dashboard${query.size ? `?${query}` : ""}`, { scroll: false });
-  }
+  const [requestedRoom, setRequestedRoom] = useState<string | null>(null);
+  useEffect(() => { setSearch(""); setRequestedRoom(null); }, [merchantId]);
+  const canChat=selected?.role.name==="Owner"||selected?.permissions?.["chat.manage"]===true;
+  const feed = useConversationInbox(canChat?merchantId:null, search);
+  // Issues must not change when the user searches the chat list.
+  const issues = useCustomerIssues(canChat?merchantId:null, "all", 1, 15);
+  const router = useRouter();
+  const params = useSearchParams();
   const success = params.get("activation") === "success" && readiness?.aiEnabled === true && readiness.ready;
-  return <div className={styles.dashboard}>
-    {success && <div className={styles.success} role="status" aria-live="polite"><strong>เปิดใช้งาน AI สำเร็จ</strong><p>AI พร้อมตอบข้อความลูกค้าผ่าน LINE OA แล้ว</p></div>}
-    <DashboardWelcome merchantName={selected?.merchant.shopName} />
-    <div className={styles.merchantBar}><label htmlFor="messages-merchant">ร้านค้า</label><select id="messages-merchant" value={merchantId ?? ""} onChange={event => selectMerchant(event.target.value)}><option value="">เลือกร้านค้า</option>{memberships.map(({ merchant }) => <option value={merchant.id} key={merchant.id}>{merchant.shopName}</option>)}</select><span className={styles.muted}>ยอดขาย กราฟ และคำสั่งซื้อเป็นข้อมูลตัวอย่าง</span></div>
-    {invalidSelection && <p role="alert" className={styles.error}>ไม่พบร้านค้าหรือคุณไม่มีสิทธิ์ดูข้อความของร้านนี้ กรุณาเลือกร้านค้า</p>}
-    {error && <div role="alert" className={styles.error}>{error}<button className={styles.outlineButton} onClick={refresh}>ลองใหม่</button></div>}
-    <BusinessMetricStrip />
-    <section className={styles.overviewGrid} aria-label="ภาพรวมการทำงาน"><MessageOverviewChart data={messageTrend} periodLabel="7 วันที่ผ่านมา" className={styles.trendCard} /><LineChannelCard readiness={readiness} merchantName={selected?.merchant.shopName} loading={loading} error={!!error} messageCount={!merchantId || recentMessages.isLoading || recentMessages.error ? null : recentMessages.messages.length} /><HandoverQueueCard openPreview={previewRoute} /></section>
-    <section aria-labelledby="workspace-heading">
-      <div className={styles.workspaceHeading}><h2 id="workspace-heading">{preview ? "พื้นที่แชทตัวอย่าง" : "กล่องข้อความ"}</h2><div><button className={styles.outlineButton} disabled={!merchantId || feed.requiresLogin} onClick={feed.refresh}><RefreshCw size={14} aria-hidden="true" />Refresh</button><button className={styles.outlineButton} onClick={() => previewRoute()}>{preview ? "กลับไปข้อความจริง" : "ดูตัวอย่างหน้าตา"}</button></div></div>
-      {preview && <p role="status" className={styles.previewNotice}>ข้อมูลตัวอย่างเท่านั้น การรับช่วงต่อและการพิมพ์ไม่เปลี่ยนแชทจริงหรือส่งข้อความไป LINE</p>}
-      <div className={styles.operationsGrid}>
-        <div className={styles.operationsMain}>{preview ? <ConversationWorkspace key={`${merchantId}:preview:${params.get("conversation") ?? ""}`} messages={previewConversations} merchantName={selected?.merchant.shopName ?? "ร้านค้าตัวอย่าง"} preview initialSelection={params.get("conversation")} />
-          : !merchantId ? <p role="status" className={styles.empty}>เลือกร้านค้าก่อนดูข้อความล่าสุด</p>
-          : <ConversationInbox key={`${merchantId}:live`} merchantId={merchantId} merchantName={selected!.merchant.shopName} feed={feed} search={search} onSearch={setSearch} />}</div>
-        <RecentOrdersCard orders={previewOrders} className={styles.ordersCard} preview />
-      </div>
-    </section>
-    <SystemStatusGrid readiness={readiness} merchantId={merchantId} loading={loading} error={error} refresh={refresh} />
+  function openChat(id: string, issueId?: string) {
+    const query = new URLSearchParams({ merchantId: merchantId!, conversation: id });
+    if (issueId) query.set("issue", issueId);
+    router.push(`/dashboard/conversations?${query}`);
+  }
+  return <div className={`${styles.dashboard} ${design.dashboard}`}>
+    {success && <div className={styles.success} role="status">เปิดใช้งาน AI สำเร็จ</div>}
+    <div className={design.storeSelector}><label htmlFor="messages-merchant">ร้านค้า</label><select id="messages-merchant" value={merchantId ?? ""} onChange={event => selectMerchant(event.target.value)}><option value="">เลือกร้านค้า</option>{memberships.map(({ merchant }) => <option value={merchant.id} key={merchant.id}>{merchant.shopName}</option>)}</select></div>
+    {invalidSelection && <p role="alert" className={styles.error}>ไม่พบร้านค้าหรือคุณไม่มีสิทธิ์เข้าถึง กรุณาเลือกร้านค้า</p>}
+    {error && <div role="alert" className={styles.error}>{error}<button onClick={refresh}>ลองใหม่</button></div>}
+    {canChat&&<ReportingOverview waitingCount={issues.data?.counts.waiting} />}
+    <div className={design.middleRow}><ReportingTrend /><CustomerIssues issues={issues} merchantId={merchantId} onOpen={openChat} /></div>
+    <div className={design.bottomRow}>
+      <section className={design.inbox} aria-labelledby="workspace-heading">
+        <div className={design.workspaceTitle}><h2 id="workspace-heading">แชทลูกค้า</h2><button className={styles.outlineButton} disabled={!merchantId || feed.requiresLogin} onClick={feed.refresh}><RefreshCw size={13} />รีเฟรช</button></div>
+        {!canChat ? <p className={styles.empty}>ไม่มีสิทธิ์ดูแชทลูกค้าของร้านนี้</p> : !merchantId ? <p className={styles.empty}>เลือกร้านค้าก่อนดูข้อความ</p> : <ConversationInbox key={merchantId} merchantId={merchantId} merchantName={selected!.merchant.shopName} feed={feed} search={search} onSearch={setSearch} requestedRoom={requestedRoom} />}
+      </section>
+      <UnavailableOrders />
+    </div>
+    <p className={design.connectionNote} role="status">{loading ? "กำลังตรวจสอบ LINE OA…" : !merchantId ? "เลือกร้านค้าเพื่อดูข้อมูล" : error ? "ตรวจสอบ LINE OA ไม่สำเร็จ" : readiness?.channel.connected ? "LINE OA เชื่อมต่อแล้ว · ข้อความอัปเดตอัตโนมัติ" : "LINE OA ยังไม่เชื่อมต่อ"}</p>
   </div>;
 }

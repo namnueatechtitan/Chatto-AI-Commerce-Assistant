@@ -49,5 +49,11 @@ GRANT UPDATE (updated_at) ON TABLE users TO chatto_api_runtime;
 GRANT SELECT, INSERT, UPDATE ON TABLE merchant_knowledge_revisions, ai_executions, ai_action_logs TO chatto_api_runtime;
 GRANT SELECT, INSERT ON TABLE guardrail_events TO chatto_api_runtime;
 GRANT SELECT, INSERT, UPDATE ON TABLE handover_tickets TO chatto_api_runtime;
+GRANT SELECT, INSERT, UPDATE ON TABLE conversation_preferences TO chatto_api_runtime;
+GRANT SELECT, INSERT ON TABLE conversation_notes, handover_assignments TO chatto_api_runtime;
 -- No execution/revision DELETE, migration-history, sequence or DDL grants.
+GRANT SELECT, INSERT, UPDATE ON staff_invitations TO chatto_api_runtime;
+GRANT UPDATE (status,role_id) ON merchant_users TO chatto_api_runtime;
+GRANT SELECT ON permissions, role_permissions TO chatto_api_runtime;
+GRANT UPDATE (google_verified_email, google_picture_url) ON users TO chatto_api_runtime;
 COMMIT;

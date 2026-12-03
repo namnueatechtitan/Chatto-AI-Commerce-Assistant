@@ -1,5 +1,11 @@
 # Merchant Owner Dashboard
 
+The [Conversation Management update](conversation-management.md) adds actual takeover/send, ticket-backed issues, assignment, private notes and personal preferences, superseding the read-only chat limitations recorded below.
+
+The current [2026-12-02 reporting dashboard redesign](../validation/owner-report-redesign.md) supersedes the original example-data main page described below. The production dashboard now uses the actual inbox/history, explicit unavailable metrics, and the reference's reporting and three-column chat layout.
+
+The 2026-12-02 [sidebar and LINE OA profile update](merchant-sidebar-line-profile.md) supersedes the sidebar-only and no-backend-change statements in this original dashboard implementation record.
+
 The existing `/dashboard?merchantId=<id>` route is the Step 6 destination. The supplied image is the visual reference; the exported absolute-position CSS is not used. The frontend uses compact bordered cards, Grid/Flex, the existing rem scale, Chatto green, Inter/Noto Sans Thai, lucide and Recharts. No backend, schema, migrations, provider credentials or AI configuration are changed.
 
 ## Data and scope
@@ -43,4 +49,4 @@ npm run test:dashboard:ui
 
 The harness starts temporary Next/API/Chrome processes, uses in-memory fixtures only, and writes screenshots/results under ignored `build/dashboard-owner-ui`. It verifies all six requested widths (1440,1280,1024,768,390,320), menu/context, ON/OFF, selection, mock handover/draft, empty/error/retry, and switching without stale messages. It is not live LINE/LLM evidence. Existing Step 6 interaction regressions use the same build with `CHATTO_CONTEXT_UI=1` and `CHATTO_RESPONSIVE_BUILD_DIR=.next-dashboard-tests`.
 
-No deployment or runtime restart is part of this frontend task. The production process on localhost:3000 continues to use its previous build until a separately authorized rollout.
+The original frontend task did not restart the runtime. The later sidebar/profile update rebuilt and restarted the local API and web after backing up the database and applying its additive migration; see the linked update.

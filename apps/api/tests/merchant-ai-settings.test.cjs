@@ -40,7 +40,7 @@ test('defaults require membership and GET never creates rows; Staff/inactive mem
  const f=fixture();assert.deepEqual(await f.settings.getSettingsForMerchant(f.a),D);assert.equal(f.count(),0);
  assert.equal((await f.settings.read(f.ua,f.a)).canEdit,true);assert.equal(f.count(),0);
  await assert.rejects(f.settings.read(f.ua,f.b),e=>e.getStatus()===404);
- f.setRole('Staff');assert.equal((await f.settings.read(f.ua,f.a)).canEdit,false);
+ f.setRole('Staff');await assert.rejects(f.settings.read(f.ua,f.a),e=>e.getStatus()===403);
  await assert.rejects(f.settings.update(f.ua,f.a,{assistantName:'A'}),e=>e.getStatus()===403);
  f.setActive(false);await assert.rejects(f.settings.read(f.ua,f.a),e=>e.getStatus()===404);
 });
@@ -83,7 +83,7 @@ test('trusted runtime binds current A/B settings and retrieval policy to each ex
  let revision=1n;
  async function request(merchantId,text='hello'){
   const job={merchantId,eventId:randomUUID(),channelId:randomUUID(),conversationId:randomUUID(),customerId:randomUUID(),messageId:randomUUID(),revision:1,activationEpoch:epoch.toISOString()};
-  const tx={...f.db,
+  const tx={...f.db,$executeRawUnsafe:async()=>1,
    merchant:{findFirst:async({where})=>{assert.equal(where.id,merchantId);return{shopName:'Test store',aiPolicyRevision:revision};}},
    aiSetting:{...f.db.aiSetting,findFirst:async({where})=>{assert.equal(where.merchantId,merchantId);return{aiActivatedAt:epoch};}},
    message:{findFirst:async({where})=>{assert.equal(where.merchantId,merchantId);return{content:text,createdAt:epoch,metadata:{line:{sourceWebhookEventId:job.eventId}}};},

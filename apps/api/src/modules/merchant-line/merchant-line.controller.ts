@@ -6,6 +6,10 @@ import { MerchantLineService } from "./merchant-line.service";
 @UseGuards(MerchantLineGuard)
 export class MerchantLineController {
   constructor(private readonly line: MerchantLineService) {}
+  @Get("profile") @Header("Cache-Control", "private, no-store")
+  profile(@Req() req: LineRequest, @Param("merchantId", ParseUUIDPipe) merchantId: string) {
+    return this.line.profile(req.lineUserId, merchantId);
+  }
   @Get() @Header("Cache-Control", "private, no-store")
   read(@Req() req: LineRequest, @Param("merchantId", ParseUUIDPipe) merchantId: string) {
     return this.line.read(req.lineUserId, merchantId);

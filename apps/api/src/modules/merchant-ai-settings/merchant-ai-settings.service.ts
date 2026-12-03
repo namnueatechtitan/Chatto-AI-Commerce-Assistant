@@ -1,4 +1,4 @@
-import { BadRequestException, HttpException, Injectable, ServiceUnavailableException } from "@nestjs/common";
+import { BadRequestException, ForbiddenException, HttpException, Injectable, ServiceUnavailableException } from "@nestjs/common";
 import { AiFallbackBehavior, AiResponseLength, Prisma } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
 import { StoreInformationService } from "../store-information/store-information.service";
@@ -49,6 +49,7 @@ export class MerchantAiSettingsService {
   read(userId: string, merchantId: string) {
     return this.sanitized(() => this.prisma.$transaction(async tx => {
       const membership = await this.ownership.authorize(userId, merchantId, false, tx);
+      if(membership.role.name!=="Owner")throw new ForbiddenException("AI configuration remains Owner-only");
       return { ...await this.getSettingsForMerchant(merchantId, tx), canEdit: membership.role.name === "Owner" && ["ACTIVE", "TRIAL"].includes(membership.merchant.status) };
     }, { isolationLevel: "RepeatableRead" }));
   }

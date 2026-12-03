@@ -109,6 +109,8 @@ model User {
   name                          String               @db.VarChar(255)
   email                         String?              @unique @db.VarChar(255)
   passwordHash                  String?              @map("password_hash") @db.VarChar(255)
+  googleVerifiedEmail           String?              @map("google_verified_email") @db.VarChar(255)
+  googlePictureUrl              String?              @map("google_picture_url") @db.Text
   googleId                      String?              @unique @map("google_id") @db.VarChar(255)
   lineId                        String?              @unique @map("line_id") @db.VarChar(255)
   sessions                      AuthSession[]
@@ -170,6 +172,12 @@ model Merchant {
   shopName               String                  @map("shop_name") @db.VarChar(255)
   slug                   String                  @unique @db.VarChar(255)
   businessCategory       String?                 @map("business_category") @db.VarChar(255)
+  businessSchedule       Json?                   @map("business_schedule")
+  timeZone               String                  @default("Asia/Bangkok") @map("time_zone") @db.VarChar(80)
+  publicContacts         Json?                   @map("public_contacts")
+  staffPermissions       Json?                   @map("staff_permissions")
+  staffPermissionRevision Int                    @default(0) @map("staff_permission_revision")
+  staffInvitations       StaffInvitation[]
   operatingHours         String?                 @map("operating_hours") @db.VarChar(255)
   description            String?                 @db.Text
   phone                  String?                 @db.VarChar(50)
@@ -281,6 +289,8 @@ model MerchantUser {
   user            User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   role            Role            @relation(fields: [roleId], references: [id], onDelete: Restrict)
   assignedTickets HandoverTicket[] @relation("HandoverTicketAssignedMerchantUser")
+  conversationPreferences ConversationPreference[]
+  conversationNotes ConversationNote[]
   createdAt       DateTime        @default(now()) @map("created_at")
   updatedAt       DateTime        @updatedAt @map("updated_at")
 
@@ -290,6 +300,7 @@ model MerchantUser {
   @@index([roleId])
   @@map("merchant_users")
   @@unique([merchantId, id, userId])
+  @@unique([merchantId, id])
 }
 
 model Platform {
@@ -321,6 +332,10 @@ model Channel {
   webhookVerifiedAt     DateTime?     @map("webhook_verified_at")
   lineBotUserId         String?       @map("line_bot_user_id") @db.VarChar(33)
   lineClaimedAt         DateTime?     @map("line_claimed_at")
+  lineBasicId           String?       @map("line_basic_id") @db.VarChar(255)
+  lineProfilePictureUrl String?       @map("line_profile_picture_url") @db.Text
+  lineProfileUpdatedAt  DateTime?     @map("line_profile_updated_at")
+  lineProfileRefreshAfter DateTime?   @map("line_profile_refresh_after")
   status                ChannelStatus @default(DISCONNECTED)
   merchant              Merchant      @relation(fields: [merchantId], references: [id], onDelete: Cascade)
   platform              Platform      @relation(fields: [platformId], references: [id], onDelete: Restrict)
@@ -494,6 +509,7 @@ model Conversation {
   channelId       String             @db.Uuid @map("channel_id")
   status          ConversationStatus @default(AI_ACTIVE)
   ownerType       String?            @map("owner_type") @db.VarChar(50)
+  controlRevision Int               @default(0) @map("control_revision")
   assignedStaffId String?            @db.Uuid @map("assigned_staff_id")
   lastMessageAt   DateTime?          @map("last_message_at")
   // Historical threads retain their message/execution identities and join this inbox room.
@@ -508,6 +524,8 @@ model Conversation {
   guardrailEvents GuardrailEvent[]
   sourceMemories  CustomerMemory[]   @relation("CustomerMemorySourceConversation")
   handoverTickets HandoverTicket[]
+  preferences ConversationPreference[]
+  notes ConversationNote[]
   createdAt       DateTime           @default(now()) @map("created_at")
   updatedAt       DateTime           @updatedAt @map("updated_at")
 
@@ -522,6 +540,31 @@ model Conversation {
   @@unique([merchantId, id])
 }
 
+model ConversationPreference {
+  merchantId String @map("merchant_id") @db.Uuid
+  conversationId String @map("conversation_id") @db.Uuid
+  merchantUserId String @map("merchant_user_id") @db.Uuid
+  favorite Boolean @default(false)
+  lastReadAt DateTime? @map("last_read_at")
+  conversation Conversation @relation(fields: [merchantId, conversationId], references: [merchantId, id], onDelete: Cascade)
+  member MerchantUser @relation(fields: [merchantId, merchantUserId], references: [merchantId, id], onDelete: Cascade)
+  @@id([merchantId, conversationId, merchantUserId])
+  @@map("conversation_preferences")
+}
+
+model ConversationNote {
+  id String @id @default(uuid()) @db.Uuid
+  merchantId String @map("merchant_id") @db.Uuid
+  conversationId String @map("conversation_id") @db.Uuid
+  merchantUserId String @map("merchant_user_id") @db.Uuid
+  content String @db.VarChar(4000)
+  createdAt DateTime @default(now()) @map("created_at")
+  conversation Conversation @relation(fields: [merchantId, conversationId], references: [merchantId, id], onDelete: Cascade)
+  author MerchantUser @relation(fields: [merchantId, merchantUserId], references: [merchantId, id], onDelete: Restrict)
+  @@index([merchantId, conversationId, createdAt])
+  @@map("conversation_notes")
+}
+
 model Message {
   aiExecutions      AiExecution[]
   id                String       @id @default(uuid()) @db.Uuid
@@ -531,6 +574,7 @@ model Message {
   senderId          String?      @db.Uuid @map("sender_id")
   messageType       MessageType  @map("message_type")
   content           String       @db.Text
+  receivedAt        DateTime     @default(dbgenerated("clock_timestamp()")) @map("received_at")
   metadata          Json?
   externalMessageId String?      @map("external_message_id") @db.VarChar(255)
   merchant          Merchant     @relation(fields: [merchantId], references: [id], onDelete: Cascade)
@@ -854,4 +898,20 @@ model AiExecution {
   @@index([actorMembershipId])
   @@index([sessionAuthorityId])
   @@map("ai_executions")
+}
+
+model StaffInvitation {
+  id String @id @default(uuid()) @db.Uuid
+  merchantId String @db.Uuid @map("merchant_id")
+  email String @db.VarChar(255)
+  tokenHash String @unique @db.VarChar(64) @map("token_hash")
+  status String @default("PENDING") @db.VarChar(20)
+  invitedById String @db.Uuid @map("invited_by_id")
+  acceptedById String? @db.Uuid @map("accepted_by_id")
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  merchant Merchant @relation(fields:[merchantId], references:[id], onDelete:Cascade)
+  @@index([merchantId, status, createdAt])
+  @@map("staff_invitations")
 }

@@ -1,5 +1,5 @@
 import { Transform, Type } from "class-transformer";
-import { ArrayMaxSize, IsArray, IsInt, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, MaxLength, Min, ValidateIf, ValidateNested } from "class-validator";
+import { ArrayMaxSize, IsArray, IsInt, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, MaxLength, Min, ValidateIf, ValidateNested, IsObject } from "class-validator";
 
 const trim = ({ value }: { value: unknown }) => typeof value === "string" ? value.trim() : value;
 const safeText = /^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/;
@@ -27,4 +27,7 @@ export class CreateOnboardingStoreDto extends StoreInformationDto {
 }
 export class UpdateStoreInformationDto extends StoreInformationDto {
   @IsInt() @Min(0) revision!: number;
+  @IsOptional() @IsObject() businessSchedule?: Record<string,unknown> | null;
+  @IsOptional() @IsString() @MaxLength(80) timeZone?: string;
+  @IsOptional() @IsObject() publicContacts?: Record<string,boolean>;
 }

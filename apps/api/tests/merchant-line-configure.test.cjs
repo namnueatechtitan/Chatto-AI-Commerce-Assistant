@@ -121,6 +121,18 @@ function fixture() {
 }
 const webhookUrl = id => 'https://hooks.fixture.com/webhooks/line/' + id;
 const rowSnapshot = row => JSON.stringify(row);
+test('successful credential verification persists the same bot-info profile without an additional provider call', async () => {
+  const f = fixture();
+  const profile = { botUserId: f.botUserId, displayName: 'Verified store OA', basicId: '@fixture', pictureUrl: 'https://profile.line-scdn.net/fixture' };
+  f.behavior(async () => ({ botUserId: f.botUserId, profile }));
+  const configured = await f.service.configure(f.userId, f.merchantId, f.input);
+  const verified = await f.service.verify(f.userId, f.merchantId, configured.id, configured.revision);
+  assert.equal(f.providerCalls.length, 1); assert.equal(verified.status, 'WEBHOOK_PENDING');
+  assert.equal(f.rows[0].channelName, profile.displayName); assert.equal(f.rows[0].lineProfilePictureUrl, profile.pictureUrl);
+  assert.ok(f.rows[0].lineProfileUpdatedAt); assert.ok(f.rows[0].lineProfileRefreshAfter > new Date());
+  await f.service.disconnect(f.userId, f.merchantId, verified.id, verified.revision);
+  assert.equal(f.rows[0].lineProfileUpdatedAt, null); assert.equal(f.rows[0].lineProfilePictureUrl, null);
+});
 function noSecrets(metadata, fixtureData) {
   const serialized = JSON.stringify(metadata);
   for (const name of ['accessTokenEncrypted', 'channelSecretEncrypted', 'channelSecret', 'channelAccessToken'])

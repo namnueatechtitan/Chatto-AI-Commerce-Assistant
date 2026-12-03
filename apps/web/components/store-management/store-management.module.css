@@ -1,0 +1,475 @@
+.page {
+  font-size: 13px;
+  color: #1c2a22;
+}
+.storeSelect {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+.page input,
+.page select,
+.page textarea,
+.platformDialog input {
+  min-width: 0;
+  border: 1px solid #d9d9d9;
+  border-radius: 4px;
+  background: #fafbfa;
+  padding: 7px 10px;
+  color: #1c2a22;
+  font-size: 13px;
+}
+.page label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+.page .storeSelect {
+  flex-direction: row;
+}
+.profile {
+  background: white;
+  border: 1px solid #e5dbdb;
+  border-radius: 5px;
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+.cover {
+  height: 104px;
+  background: #e6eae6;
+  position: relative;
+  overflow: hidden;
+}
+.cover > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(12px);
+  transform: scale(1.08);
+  opacity: 0.65;
+}
+.cover > span {
+  position: absolute;
+  right: 15px;
+  bottom: 10px;
+  background: white;
+  padding: 5px 8px;
+  border: 1px solid #d9d9d9;
+  border-radius: 3px;
+  font-size: 10px;
+}
+.identity {
+  padding: 0 28px 15px;
+  min-height: 133px;
+  position: relative;
+}
+.avatar {
+  width: 79px;
+  height: 79px;
+  border: 4px solid #e0e0e0;
+  border-radius: 50%;
+  background: #f5f7fb;
+  margin-top: -38px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.identity > strong {
+  display: block;
+  font-size: 17px;
+  font-weight: 500;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+.category {
+  display: inline-block;
+  background: #e6fbe9;
+  color: #127223;
+  padding: 2px 7px;
+  font-size: 10px;
+  border-radius: 3px;
+  margin-top: 4px;
+}
+.identity > p {
+  color: #494949;
+  font-size: 11px;
+  margin-top: 5px;
+}
+.sync {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  position: absolute;
+  right: 24px;
+  top: 46px;
+  font-size: 11px;
+  color: #127223;
+}
+.tabs {
+  display: flex;
+  gap: 24px;
+  padding: 0 28px;
+  overflow-x: auto;
+}
+.tabs a {
+  padding: 9px 0 11px;
+  white-space: nowrap;
+  border-bottom: 3px solid transparent;
+  font-size: 13px;
+}
+.tabs a[aria-current="page"] {
+  color: #127223;
+  border-color: #127223;
+}
+.card {
+  padding: 24px 28px;
+  background: white;
+  border: 1px solid #e5dbdb;
+  border-radius: 5px;
+  margin-bottom: 16px;
+  min-width: 0;
+}
+.card h2 {
+  font-size: 15px;
+  font-weight: 500;
+  margin-bottom: 8px;
+}
+.muted {
+  color: #747b76;
+  font-size: 11px;
+  line-height: 1.7;
+}
+.card > label {
+  margin-top: 16px;
+}
+.formGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+  margin-top: 15px;
+}
+.page textarea {
+  resize: vertical;
+  min-height: 65px;
+  width: 100%;
+}
+.divider {
+  border-top: 1px solid #d3d3d3;
+  padding-top: 18px;
+  margin-top: 24px;
+}
+.fieldset {
+  border: none;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.publicFields {
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.publicFields label,
+.page .inline {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+}
+.page input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  min-height: 0;
+  accent-color: #1f8a4c;
+  padding: 0;
+  flex-shrink: 0;
+}
+.sectionTop {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.sectionTop button {
+  font-size: 12px;
+  color: #127223;
+}
+.hourRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 42px;
+  flex-wrap: wrap;
+}
+.hourRow > span:first-child {
+  width: 90px;
+}
+.hourRow input[type="time"] {
+  width: 120px;
+  padding: 5px;
+}
+.timezone {
+  max-width: 230px;
+}
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 20px;
+  margin: 16px 0 24px;
+}
+.actions > button {
+  width: 305px;
+  max-width: 48%;
+  min-height: 39px;
+  border: 1px solid #c7c7c7;
+  border-radius: 4px;
+  background: white;
+}
+.page button.primary {
+  background: #127223;
+  color: white;
+  border-color: #127223;
+  border-radius: 4px;
+  padding: 7px 12px;
+}
+.page button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.page button:focus-visible,
+.page input:focus-visible,
+.page a:focus-visible,
+.page select:focus-visible,
+.page textarea:focus-visible {
+  outline: 2px solid #127223;
+  outline-offset: 2px;
+}
+.staffGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.48fr) minmax(0, 0.52fr);
+  gap: 22px;
+  align-items: start;
+}
+.staffGrid .card {
+  padding: 22px;
+}
+.invite {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 85px auto;
+  gap: 8px;
+  align-items: end;
+  margin-top: 18px;
+}
+.invite input {
+  width: 100%;
+}
+.invite button {
+  font-size: 11px;
+  min-height: 34px;
+}
+.members {
+  margin-top: 16px;
+}
+.member {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  padding: 10px 0;
+  border-top: 1px solid #eee;
+  flex-wrap: wrap;
+}
+.member > div {
+  flex: 1;
+  min-width: 100px;
+  overflow-wrap: anywhere;
+}
+.member strong {
+  font-size: 12px;
+  font-weight: 500;
+}
+.member small {
+  display: block;
+  color: #777;
+  font-size: 10px;
+}
+.memberAvatar {
+  width: 32px;
+  height: 32px;
+  background: #e6fbe9;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.memberAvatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.role {
+  background: #f1f1f1;
+  font-size: 10px;
+  padding: 3px 6px;
+  border-radius: 3px;
+}
+.member button {
+  color: #9c3c25;
+  font-size: 11px;
+}
+.linkBox {
+  margin: 12px 0;
+  padding: 10px;
+  background: #f5f7fb;
+}
+.linkBox input {
+  width: 100%;
+}
+.linkBox button {
+  color: #127223;
+  font-size: 11px;
+  margin-top: 6px;
+}
+.permissions {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 18px;
+  font-size: 12px;
+}
+.permissions th {
+  padding: 7px;
+  text-align: center;
+  font-weight: 400;
+}
+.permissions td {
+  padding: 9px 4px;
+  border-top: 1px solid #eee;
+  text-align: center;
+}
+.permissions td:first-child {
+  text-align: left;
+}
+.permissions small {
+  display: block;
+  color: #777;
+  font-size: 9px;
+}
+.staffGrid .actions {
+  gap: 12px;
+  margin-bottom: 0;
+}
+.platformCard {
+  max-width: 560px;
+}
+.platformRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 0;
+  border-top: 1px solid #d3d3d3;
+  margin-top: 12px;
+  font-size: 12px;
+}
+.platformRow > button {
+  margin-left: auto;
+  color: #127223;
+}
+.lineLogo {
+  width: 31px;
+  height: 31px;
+  background: #06c755;
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  font-size: 9px;
+  font-weight: bold;
+}
+.connected {
+  color: #127223;
+}
+.platformDialog {
+  margin: auto;
+  width: min(660px, calc(100vw - 28px));
+  max-height: calc(100svh - 32px);
+  overflow: auto;
+  padding: 22px;
+  border: 1px solid #d9d9d9;
+  border-radius: 5px;
+  background: white;
+}
+.platformDialog::backdrop {
+  background: rgb(0 0 0 / 0.3);
+}
+@media (max-width: 1100px) {
+  .staffGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .invite {
+    grid-template-columns: minmax(0, 1fr) 85px auto;
+  }
+}
+@media (max-width: 767px) {
+  .card {
+    padding: 18px;
+  }
+  .identity {
+    padding: 0 18px 15px;
+  }
+  .sync {
+    position: static;
+    margin-top: 8px;
+  }
+  .formGrid {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  .tabs {
+    padding: 0 18px;
+    gap: 22px;
+  }
+  .page input:not([type="checkbox"]),
+  .page select,
+  .page textarea {
+    font-size: 16px;
+  }
+  .invite {
+    grid-template-columns: 1fr 85px;
+  }
+  .invite > button {
+    grid-column: 1/-1;
+  }
+  .actions {
+    gap: 10px;
+  }
+  .cover > span {
+    max-width: 180px;
+  }
+  .hourRow {
+    gap: 8px;
+  }
+  .hourRow > span:first-child {
+    width: 78px;
+  }
+  .hourRow input[type="time"] {
+    width: 110px;
+  }
+  .staffGrid .card {
+    padding: 18px;
+  }
+}

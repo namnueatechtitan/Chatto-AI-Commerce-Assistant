@@ -23,14 +23,14 @@ function useInboxError(error: Error | null, session: ReturnType<typeof useDashbo
 }
 const retry = (count: number, error: Error) => !(error instanceof ApiError && [400, 401, 404].includes(error.status)) && count < 1;
 
-export function useConversationInbox(merchantId: string | null, search: string) {
+export function useConversationInbox(merchantId: string | null, search: string, filter = "all") {
   const { session, enabled, userId } = useInboxContext(merchantId, "inbox-rooms");
   const [term, setTerm] = useState(search);
   useEffect(() => { const timer = setTimeout(() => setTerm(search.trim()), 300); return () => clearTimeout(timer); }, [search]);
   const query = useInfiniteQuery({
-    queryKey: ["inbox-rooms", userId, merchantId, term],
+    queryKey: ["inbox-rooms", userId, merchantId, term, filter],
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam, signal }) => getInbox(merchantId!, term, pageParam, signal),
+    queryFn: ({ pageParam, signal }) => getInbox(merchantId!, term, pageParam, signal, filter),
     getNextPageParam: page => page.nextCursor ?? undefined,
     enabled, gcTime: 0, retry, refetchInterval: 5000,
   });

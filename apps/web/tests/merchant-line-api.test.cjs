@@ -4,9 +4,20 @@ function load(file) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const result = {}; new Function('exports', 'require', code)(result, require); return result;
 }
-const { configureLine, changeLine, readLineConfiguration, lineConnected, lineWebhookReady, lineWebhookCopyable, LineApiError } = load('merchant-line-api.ts');
+const { configureLine, changeLine, readLineConfiguration, readLineStoreProfile, lineConnected, lineWebhookReady, lineWebhookCopyable, LineApiError } = load('merchant-line-api.ts');
 const { channelWebhookUrl } = load('line-webhook-url.ts');
 const merchant = '00000000-0000-4000-8000-000000000001', channel = { id: '00000000-0000-4000-8000-000000000002', revision: 7 };
+test('store profile reads use only the authenticated active merchant URL and support cancellation', async t => {
+  const original = global.fetch; t.after(() => { global.fetch = original; });
+  const controller = new AbortController(), calls = [];
+  global.fetch = async (url, init) => { calls.push({ url, init }); return Response.json({ merchantId: merchant, displayName: 'OA' }); };
+  assert.equal((await readLineStoreProfile(merchant, controller.signal)).displayName, 'OA');
+  assert.equal(calls[0].url, `/api/merchants/${merchant}/line-channel/profile`);
+  assert.equal(calls[0].init.credentials, 'same-origin'); assert.equal(calls[0].init.cache, 'no-store');
+  assert.equal(calls[0].init.signal, controller.signal); assert.equal(calls[0].init.body, undefined);
+  await assert.rejects(readLineStoreProfile('../another-store'), error => error.status === 400);
+  assert.equal(calls.length, 1);
+});
 test('LINE client sends authenticated merchant-scoped writes with fresh revision and credentials only in PUT body', async t => {
   const original = global.fetch, calls = []; t.after(() => { global.fetch = original; });
   global.fetch = async (url, init) => { calls.push({ url, init }); return Response.json({ current: null, history: [] }); };

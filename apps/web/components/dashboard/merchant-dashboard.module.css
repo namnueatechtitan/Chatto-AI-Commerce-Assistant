@@ -1,4 +1,4 @@
-.shell { --dashboard-green: #22994a; --dashboard-light: #e6f7ef; --dashboard-text: #494949; --dashboard-border: #dcdedc; color: #111; font-family: var(--font-inter, Arial), var(--font-dashboard-thai, Tahoma), sans-serif; }
+.shell { --dashboard-green: #22994a; --dashboard-light: #e6f7ef; --dashboard-text: #494949; --dashboard-border: #d4d4d4; color: #1a1f1b; background: #f8f8f8; font-family: var(--font-sidebar-thai), var(--font-inter, Arial), sans-serif; }
 .main { min-width: 0; max-width: 100rem; margin-inline: auto; padding: 1.75rem 4rem 3rem; }
 .dashboard { display: flex; flex-direction: column; gap: 1rem; font-size: .8125rem; }
 .navbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 4.5rem; padding: 1rem 2rem; background: #fafafa; border-bottom: 1px solid #f4f4f4; }
@@ -20,9 +20,17 @@
 .profile summary::-webkit-details-marker, .notifications summary::-webkit-details-marker { display: none; }
 .popover { position: absolute; right: 0; top: calc(100% + .65rem); z-index: 25; width: max-content; max-width: 16rem; border: 1px solid var(--dashboard-border); background: white; padding: .75rem; border-radius: .5rem; box-shadow: 0 4px 12px #0000000c; }
 .backdrop { position: fixed; inset: 0; z-index: 30; background: #0d141f55; cursor: default; }
-.drawer { position: fixed; top: 0; bottom: 0; left: 0; z-index: 31; width: min(19rem, 88vw); padding: 1rem; overflow-y: auto; background: #f7faf7; }
-.drawerSidebar { display: flex !important; position: static; height: auto; border: none; padding: 1rem 0; overflow: visible; }
-.drawerSidebar > div:last-child { margin-top: 2rem; }
+.drawer { position: fixed; top: 0; bottom: 0; left: 0; z-index: 31; width: min(281px, 88vw); padding: .75rem 0; overflow-y: auto; background: white; }
+.drawer > button { margin-left: 22px; }
+.drawerSidebar { display: flex !important; position: static; width: 100%; height: auto; border: none; overflow: visible; }
+.desktopSidebar { grid-column: 1; grid-row: 1 / span 2; }
+@media (min-width: 1200px) {
+  .shell { display: grid; grid-template-columns: 281px minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .shell > .navbar, .shell > .main { grid-column: 2; width: 100%; }
+  .shell > .navbar > button { display: none; }
+  .shell > .navbar { justify-content: flex-end; }
+  .shell > .main { padding-inline: 1.5rem; }
+}
 .welcome { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 1.5rem; margin: .25rem 0 .5rem; }
 .welcome h1 { font-size: 1.625rem; font-weight: 700; line-height: 1.4; margin: 0; }
 .welcome p { font-size: .95rem; margin-top: .2rem; }
@@ -184,4 +192,59 @@
   .systemCard small, .systemCard a { font-size: .65rem; }
   .orderTable td { font-size: .625rem; } .orderTable td:first-child { font-size: .5625rem; }
   .orderTable .badge { font-size: .5rem; }
+}
+/* Compact owner dashboard: fixed rail, fluid reporting and independently scrolling inbox. */
+.main { max-width: none; width: 100%; padding: 12px 34px 24px 22px; }
+.navbar { min-height: 70px; padding: 10px 26px; background: #f8f8f8; border-bottom: 1px solid #cccecd; }
+.pageTitle { font-size: 17px; font-weight: 400; text-decoration: underline; text-underline-offset: 4px; margin-right: auto; min-width: 0; overflow-wrap: anywhere; }
+.runtime { border: 1px solid #b9acac; border-radius: 5px; background: #f3f3f3; padding: 8px 10px; font-size: 10px; }
+.profile summary > span:nth-child(2) { display: none; }
+.navRight { gap: 16px; }
+.workspace { grid-template-columns: minmax(0, .246fr) minmax(0, .511fr) minmax(0, .243fr); height: 304px; min-height: 0; border-radius: 0; font-size: 11px; }
+.conversationList { display: flex; flex-direction: column; min-height: 0; }
+.listRows { min-height: 0; max-height: none; overflow-y: auto; }
+.conversationRow { padding: 10px 8px; gap: 6px; }
+.customerAvatar { width: 28px; height: 28px; }
+.rowContent strong { font-size: 11px; }
+.rowContent time { font-size: 9px; }
+.messagePreview { font-size: 10px; }
+.chatPanel { min-height: 0; overflow: hidden; }
+.chatHeader { padding: 7px 10px; gap: 6px; }
+.customerHeading strong { font-size: 12px; }
+.chatBody { min-height: 0; max-height: none; gap: 8px; padding: 10px; }
+.inbound, .outbound { font-size: 11px; max-width: 90%; }
+.inbound p { background: #fff; }
+.outbound p { background: #c1f6b9; }
+.inbound p, .outbound p { padding: 6px 8px; border-radius: 4px; }
+.composer { padding: 6px 8px; }
+.composer label, .composer small { font-size: 9px; }
+.composer textarea { font-size: 11px; min-height: 28px; max-height: 44px; margin: 3px 0; }
+.conversationSummary { min-width: 0; background: #fbfbfb; border-left: 1px solid #d4d4d4; padding: 12px 10px; overflow-y: auto; }
+.conversationSummary h3 { font-size: 12px; margin-bottom: 8px; }
+.conversationSummary > p { background: white; border: 1px solid #d4d4d4; border-radius: 3px; padding: 8px; font-size: 10px; color: #5b645d; }
+.conversationSummary dl { margin-top: 12px; font-size: 10px; }
+.conversationSummary dl > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid #e7e7e7; padding: 7px 0; }
+.conversationSummary dt { color: #5b645d; }
+.warning { background: #fdebd9; color: #b45a21; }
+.admin { background: #dbe6f6; }
+.selectedRow { background: #f2fff4; }
+.primaryButton { background: #22994a; }
+@media (min-width: 1200px) { .shell > .main { padding-inline: 22px 34px; } }
+@media (min-width: 1600px) { .workspace { height: 380px; } }
+@media (max-width: 1199px) { .main { padding: 12px 20px 24px; } .workspace { height: 380px; } }
+@media (max-width: 767px) {
+  .main { padding: 12px; }
+  .navbar { padding: 8px 12px; }
+  .pageTitle { font-size: 16px; }
+  .navRight { flex: 0 1 auto; gap: 8px; }
+  .runtime { flex-basis: auto; order: 0; font-size: 9px; }
+  .workspace { display: grid; grid-template-columns: minmax(0,1fr); height: auto; min-height: 300px; }
+  .conversationSummary { border-left: none; border-top: 1px solid #d4d4d4; }
+  .conversationRow { padding: 12px; }
+  .rowContent strong { font-size: 14px; }
+  .messagePreview, .rowContent time { font-size: 12px; }
+  .chatBody { min-height: 240px; max-height: 400px; }
+  .inbound, .outbound { font-size: 14px; }
+  .composer textarea { font-size: 16px; }
+  .customerAvatar { width: 34px; height: 34px; }
 }

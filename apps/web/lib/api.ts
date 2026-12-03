@@ -35,9 +35,10 @@ export function getLatestMessages(merchantId: string, signal?: AbortSignal) {
   return fetchJson<LiveMessage[]>(`/api/conversations/messages/latest?merchantId=${encodeURIComponent(merchantId)}`, { signal });
 }
 
-export function getInbox(merchantId: string, search: string, cursor?: string, signal?: AbortSignal) {
+export function getInbox(merchantId: string, search: string, cursor?: string, signal?: AbortSignal, filter = "all") {
   const query = new URLSearchParams({ merchantId, search, limit: "20" });
   if (cursor) query.set("cursor", cursor);
+  if (filter !== "all") query.set("filter", filter);
   return fetchJson<InboxPage>(`/api/conversations?${query}`, { signal });
 }
 

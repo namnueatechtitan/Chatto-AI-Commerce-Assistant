@@ -21,7 +21,7 @@ export function LineConnectionSetup({ backHref, webhookUrl, merchantId, merchant
           <p className={styles.merchantName}>ร้าน: {merchantName}</p>
           <p>บันทึกข้อมูล LINE OA ของร้าน แล้วคัดลอก Webhook URL ไป Verify ใน LINE Developers Console</p>
         </header>
-        <LineConnectionForm key={merchantId} skipHref={backHref} webhookPrefix={webhookUrl} merchantId={merchantId} canEdit={canEdit} />
+        <LineConnectionForm key={merchantId} webhookPrefix={webhookUrl} merchantId={merchantId} canEdit={canEdit} />
       </section>
     </main>
   );

@@ -1,13 +1,11 @@
 "use client";
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { Faq, StoreInformation } from "../../lib/store-information-types";
-import { CatalogImport } from "./catalog-import";
+import type { StoreInformation } from "../../lib/store-information-types";
 import styles from "./store-information-form.module.css";
 
 const categories = [["flowers", "ดอกไม้ / ของขวัญ"], ["fashion", "แฟชั่น / เสื้อผ้า"], ["beauty", "ความงาม / สุขภาพ"], ["food", "อาหาร / เครื่องดื่ม"], ["home", "บ้าน / ของใช้"], ["electronics", "อิเล็กทรอนิกส์"], ["services", "บริการ"], ["other", "อื่น ๆ"]];
 type Field = "shopName" | "businessCategory" | "operatingHours" | "description" | "phone" | "email" | "address";
-type EditableFaq = Faq & { key: string };
 
 export function StoreInformationForm({ initial }: { initial?: StoreInformation }) {
   const router = useRouter();
@@ -16,7 +14,6 @@ export function StoreInformationForm({ initial }: { initial?: StoreInformation }
   const requestId = useRef<string | null>(null);
   const [saved, setSaved] = useState(initial);
   const [values, setValues] = useState<Record<Field, string>>({ shopName: initial?.merchant.shopName || "", businessCategory: initial?.merchant.businessCategory || "", operatingHours: initial?.merchant.operatingHours || "", description: initial?.merchant.description || "", phone: initial?.merchant.phone || "", email: initial?.merchant.email || "", address: initial?.merchant.address || "" });
-  const [faqs, setFaqs] = useState<EditableFaq[]>(initial?.faqs.length ? initial.faqs.map((faq) => ({ ...faq, key: faq.id! })) : [{ key: "initial", question: "", answer: "" }]);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -30,8 +27,8 @@ export function StoreInformationForm({ initial }: { initial?: StoreInformation }
     {errors[name] && <span className={styles.error} id={`${name}-error`}>{errors[name]}</span>}
   </div>;
 
-  const save = async (skip: boolean, navigate: boolean): Promise<string | null> => {
-    if (pending.current || disabled || conflict) return null;
+  const save = async (): Promise<void> => {
+    if (pending.current || disabled || conflict) return;
     const nextErrors: Record<string, string> = {};
     for (const [name, label] of [["shopName", "ชื่อร้าน"], ["businessCategory", "หมวดหมู่ธุรกิจ"], ["operatingHours", "เวลาทำการ"]] as const) {
       if (!values[name].trim()) nextErrors[name] = `กรุณากรอก${label}`;
@@ -39,28 +36,20 @@ export function StoreInformationForm({ initial }: { initial?: StoreInformation }
     if (/[\x00-\x1f\x7f]/.test(values.operatingHours)) nextErrors.operatingHours = "กรอกเวลาทำการเป็นข้อความบรรทัดเดียว เช่น จ.–ศ. 09:30–18:00";
     if (values.phone.trim() && !/^[+\d][\d ()-]{5,29}$/.test(values.phone.trim())) nextErrors.phone = "กรอกเบอร์โทร 6–30 ตัวอักษร เช่น 081-234-5678";
     if (values.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email.trim())) nextErrors.email = "กรอกอีเมลร้านให้ถูกต้อง";
-    const filled = faqs.filter((faq) => faq.question.trim() || faq.answer.trim());
-    if (!skip) for (const faq of filled) if (!faq.question.trim() || !faq.answer.trim()) nextErrors[`faq-${faq.key}`] = "กรอกคำถามและคำตอบให้ครบ หรือลบรายการนี้";
     setErrors(nextErrors); setMessage("");
     if (Object.keys(nextErrors).length) {
       setMessage("ตรวจสอบข้อมูลที่จำเป็นก่อนบันทึก");
       requestAnimationFrame(() => form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
-      return null;
+      return;
     }
     pending.current = true; setBusy(true);
     try {
       requestId.current ??= crypto.randomUUID();
-      // Skip preserves the previous saved pair when an existing FAQ edit is incomplete.
-      const optionalFaqs = faqs.flatMap((faq): Faq[] => {
-        if (faq.question.trim() && faq.answer.trim()) return [{ id: faq.id, question: faq.question, answer: faq.answer }];
-        const previous = skip && faq.id ? saved?.faqs.find((item) => item.id === faq.id) : undefined;
-        return previous ? [previous] : [];
-      });
       const response = await fetch(saved ? `/api/merchants/${saved.merchant.id}/information` : "/api/onboarding/store", {
         method: saved ? "PATCH" : "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(20000),
-        body: JSON.stringify({ ...values, faqs: optionalFaqs, ...(saved ? { revision: saved.merchant.informationRevision } : { requestId: requestId.current }) }),
+        body: JSON.stringify({ ...values, ...(saved ? { revision: saved.merchant.informationRevision } : { requestId: requestId.current }) }),
       });
-      if (response.status === 401) { router.replace("/login"); return null; }
+      if (response.status === 401) { router.replace("/login"); return; }
       const data = await response.json();
       if (!response.ok) {
         if (response.status === 409) { setConflict(true); throw new Error("ข้อมูลร้านมีการเปลี่ยนแปลง กรุณาโหลดข้อมูลล่าสุดก่อนบันทึกอีกครั้ง"); }
@@ -69,16 +58,13 @@ export function StoreInformationForm({ initial }: { initial?: StoreInformation }
       }
       const result = data as StoreInformation;
       setSaved(result);
-      setFaqs(result.faqs.length ? result.faqs.map((faq) => ({ ...faq, key: faq.id! })) : [{ key: "empty", question: "", answer: "" }]);
       setMessage("บันทึกข้อมูลร้านเรียบร้อยแล้ว");
-      if (navigate) { router.replace(`/onboarding?merchantId=${result.merchant.id}&saved=store`); router.refresh(); }
-      else window.history.replaceState(null, "", `/onboarding/store?merchantId=${result.merchant.id}`);
-      return result.merchant.id;
-    } catch (error) { setMessage(error instanceof Error ? error.message : "บันทึกไม่สำเร็จ กรุณาลองอีกครั้ง"); return null; }
+      router.replace(`/onboarding?merchantId=${result.merchant.id}&saved=store`); router.refresh();
+    } catch (error) { setMessage(error instanceof Error ? error.message : "บันทึกไม่สำเร็จ กรุณาลองอีกครั้ง"); }
     finally { pending.current = false; setBusy(false); }
   };
 
-  return <form ref={form} className={styles.form} noValidate onSubmit={(event) => { event.preventDefault(); void save(false, true); }}>
+  return <form ref={form} className={styles.form} noValidate onSubmit={(event) => { event.preventDefault(); void save(); }}>
     {disabled && <p className={`${styles.notice} ${styles.alert}`} role="alert">คุณสามารถดูข้อมูลร้านนี้ได้ เฉพาะเจ้าของร้านที่ใช้งานอยู่เท่านั้นที่แก้ไขได้</p>}
     <section className={styles.card} aria-labelledby="basic-heading">
       <h2 id="basic-heading">ข้อมูลพื้นฐานร้าน</h2><div className={styles.fields}>
@@ -103,20 +89,9 @@ export function StoreInformationForm({ initial }: { initial?: StoreInformation }
         {field("address", "ที่อยู่ร้าน / จุดรับสินค้า", "กรอกที่อยู่ร้านของคุณ", { multiline: true, max: 2000, className: styles.address })}
       </div>
     </section>
-    <section className={styles.card} aria-labelledby="faq-heading">
-      <h2 id="faq-heading">คำถามที่พบบ่อย (FAQ)</h2><p className={styles.hint}>เพิ่มคำถาม-คำตอบที่ลูกค้ามักถามบ่อย เพื่อเตรียมข้อมูลให้ AI ตอบได้แม่นยำขึ้น</p>
-      <div className={styles.faqList}>{faqs.map((faq, index) => <div className={styles.faq} key={faq.key}>
-        <div className={styles.faqHeader}><span>คำถามที่ {index + 1}</span><button type="button" className={styles.delete} disabled={disabled || busy} aria-label={`ลบคำถามที่ ${index + 1}`} onClick={() => setFaqs(faqs.filter((item) => item.key !== faq.key))}>ลบ</button></div>
-        <div className={styles.field}><label htmlFor={`question-${faq.key}`}>คำถาม</label><input id={`question-${faq.key}`} placeholder="ร้านมีบริการจัดส่งไหม?" value={faq.question} maxLength={255} disabled={disabled || busy} aria-invalid={Boolean(errors[`faq-${faq.key}`])} aria-describedby={errors[`faq-${faq.key}`] ? `faq-error-${faq.key}` : undefined} onChange={(event) => setFaqs(faqs.map((item) => item.key === faq.key ? { ...item, question: event.target.value } : item))} /></div>
-        <div className={styles.field}><label htmlFor={`answer-${faq.key}`}>คำตอบ</label><textarea id={`answer-${faq.key}`} placeholder="มีค่ะ จัดส่งทั่วประเทศผ่าน Kerry และ Flash โดยใช้เวลา 1–3 วันทำการ" value={faq.answer} maxLength={5000} disabled={disabled || busy} onChange={(event) => setFaqs(faqs.map((item) => item.key === faq.key ? { ...item, answer: event.target.value } : item))} /></div>
-        {errors[`faq-${faq.key}`] && <p className={styles.error} id={`faq-error-${faq.key}`}>{errors[`faq-${faq.key}`]}</p>}
-      </div>)}</div>
-      <button type="button" className={styles.add} disabled={disabled || busy || faqs.length >= 50} onClick={() => setFaqs([...faqs, { key: crypto.randomUUID(), question: "", answer: "" }])}>+ เพิ่มคำถาม-คำตอบ</button>
-    </section>
-    <CatalogImport merchantId={saved?.merchant.id} disabled={disabled || busy || conflict} saveForUpload={() => save(true, false)} />
     {message && <p className={`${styles.notice} ${message !== "บันทึกข้อมูลร้านเรียบร้อยแล้ว" ? styles.alert : ""}`} role="status">{message}{conflict && <button type="button" className={styles.secondary} onClick={() => window.location.reload()}>โหลดข้อมูลล่าสุด</button>}</p>}
     <div className={styles.buttons}>
-      <button type="button" className={styles.secondary} disabled={disabled || busy || conflict} onClick={() => void save(true, true)}>ข้ามไปก่อน</button>
+      <button type="button" className={styles.secondary} disabled={disabled || busy || conflict} onClick={() => void save()}>ข้ามไปก่อน</button>
       <button type="submit" className={styles.primary} disabled={disabled || busy || conflict}>{busy ? "กำลังบันทึก…" : "บันทึกข้อมูลร้าน"}</button>
     </div>
   </form>;

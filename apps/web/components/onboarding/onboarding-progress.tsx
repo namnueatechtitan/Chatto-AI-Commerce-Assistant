@@ -6,7 +6,7 @@ import styles from "../../app/onboarding/onboarding.module.css";
 export const stepContent: Record<OnboardingStepId, { title: string; description: string; path?: string }> = {
   account: { title: "สมัครสมาชิก", description: "สร้างบัญชีเรียบร้อยแล้ว" },
   session: { title: "เข้าสู่ระบบ", description: "ยืนยันตัวตนเรียบร้อยแล้ว" },
-  store: { title: "เพิ่มข้อมูลร้านค้า", description: "เพิ่มข้อมูลพื้นฐานร้าน คำถามที่พบบ่อย และแคตตาล็อก", path: "/onboarding/store" },
+  store: { title: "เพิ่มข้อมูลร้านค้า", description: "เพิ่มข้อมูลพื้นฐาน ช่องทางติดต่อ และที่อยู่ร้าน", path: "/onboarding/store" },
   line: { title: "เชื่อมต่อ LINE OA", description: "เชื่อมต่อ LINE Official Account ของร้านค้า", path: "/onboarding/line" },
   context: { title: "ตั้งค่าบริบท AI", description: "เพิ่มข้อมูลร้านค้า สินค้าหรือ FAQ และกำหนดการทำงานของ AI", path: "/onboarding/context" },
   activation: { title: "เปิดใช้งานจริง", description: "ตรวจสอบความพร้อมและเปิดให้ AI ตอบลูกค้า", path: "/onboarding/activation" },

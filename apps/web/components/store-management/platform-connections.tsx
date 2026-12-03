@@ -137,7 +137,6 @@ export function PlatformConnections({
             merchantId={merchantId}
             canEdit={canManage}
             webhookPrefix={webhookPrefix}
-            skipHref={`/dashboard/store?merchantId=${merchantId}&tab=platforms`}
           />
         )}
       </dialog>

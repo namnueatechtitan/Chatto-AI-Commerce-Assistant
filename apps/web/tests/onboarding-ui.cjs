@@ -5,7 +5,6 @@ const http = require("node:http");
 const path = require("node:path");
 const fs = require("node:fs/promises");
 const { spawn } = require("node:child_process");
-const { createRequire } = require("node:module");
 const root = path.resolve(__dirname, "../../..");
 const web = path.join(root, "apps/web");
 const buildDirectory = process.env.CHATTO_UI_BUILD_DIR || ".next-validation";
@@ -15,13 +14,11 @@ const fixtureApiPort = Number(process.env.CHATTO_UI_API_PORT || 4000);
 assert.ok(Number.isInteger(fixtureApiPort) && fixtureApiPort > 0 && fixtureApiPort <= 65535, "Valid fixture API port required");
 const fixtureApiUrl = `http://127.0.0.1:${fixtureApiPort}`;
 const lineOnly = process.env.CHATTO_UI_LINE_ONLY === '1';
-const apiRequire = createRequire(path.join(root, "apps/api/package.json"));
 const { buildOnboardingProgress } = require(path.join(root, "apps/api/dist/modules/onboarding/onboarding-status.js"));
 const user = { id: "55f55778-6df2-4530-a5a3-5c691b4de45e", name: "Nattawat Siriwithayanukul", email: null, globalRole: "merchant_user", status: "ACTIVE" };
 const merchant = { id: "0aa80d25-a3c7-4d84-8f58-f12741b47061", shopName: "UI Validation Store", slug: "test", status: "TRIAL", businessCategory: null, operatingHours: null, informationRevision: 0 };
-let faqs = [], writes = 0, importsConfirmed = 0;
+let faqs = [], writes = 0;
 let additionalMerchant = null;
-const jobs = new Map();
 let readiness = { store: false, line: false, context: false, activation: false };
 let unavailable = false;
 let statusReads = 0;
@@ -100,6 +97,7 @@ const api = http.createServer(async (request, response) => {
     for await (const chunk of request) body += chunk;
     const data = JSON.parse(body);
     if (!data.shopName?.trim() || !data.businessCategory || !data.operatingHours) { response.writeHead(400); response.end("{}"); return; }
+    assert.equal(Object.hasOwn(data, "faqs"), false, "Store creation omits FAQ edits");
     Object.assign(merchant,data,{informationRevision:1}); faqs=(data.faqs||[]).map(faq=>({...faq,id:crypto.randomUUID()})); writes++;
     readiness.store = true;
     response.end(JSON.stringify({ merchant,faqs,canEdit:true })); return;
@@ -108,27 +106,10 @@ const api = http.createServer(async (request, response) => {
     if(request.method === 'PATCH') {
       let body='';for await(const chunk of request)body+=chunk; const data=JSON.parse(body);
       if(data.revision!==merchant.informationRevision){response.writeHead(409);response.end('{}');return;}
-      Object.assign(merchant,data,{informationRevision:merchant.informationRevision+1});faqs=data.faqs.map(faq=>({...faq,id:faq.id||crypto.randomUUID()}));writes++;
+      assert.equal(Object.hasOwn(data, "faqs"), false, "Store updates omit FAQ edits");
+      Object.assign(merchant,data,{informationRevision:merchant.informationRevision+1});writes++;
     }
     response.end(JSON.stringify({merchant,faqs,canEdit:true}));return;
-  }
-  const catalogPath=`/merchants/${merchant.id}/catalog-imports`;
-  if(url.pathname === catalogPath && request.method === 'GET'){response.end(JSON.stringify({imports:[...jobs.values()]}));return;}
-  if(url.pathname === catalogPath && request.method === 'POST'){
-    const multer=require(path.join(root,'apps/api/node_modules/multer'));
-    await new Promise((resolve,reject)=>multer({storage:multer.memoryStorage()}).single('file')(request,response,error=>error?reject(error):resolve()));
-    const {previewTable}=require(path.join(root,'apps/api/dist/modules/catalog-imports/catalog-parser'));
-    const {parse}=apiRequire('csv-parse/sync');
-    const preview=previewTable(parse(request.file.buffer,{bom:true,skip_empty_lines:true}));
-    const job={id:crypto.randomUUID(),merchantId:merchant.id,originalName:request.file.originalname,status:'PARSING',format:'csv',preview:null,error:null,createdCount:0,updatedCount:0,rejectedCount:0};
-    jobs.set(job.id,job);setTimeout(()=>Object.assign(job,{status:'PREVIEW',preview}),400);
-    response.writeHead(202);response.end(JSON.stringify({import:job}));return;
-  }
-  if(url.pathname.startsWith(catalogPath+'/')) {
-    const [id,action]=url.pathname.slice(catalogPath.length+1).split('/');const job=jobs.get(id);
-    if(!job){response.writeHead(404);response.end('{}');return;}
-    if(action==='confirm'){importsConfirmed++;Object.assign(job,{status:'IMPORTED',createdCount:job.preview.validCount,rejectedCount:job.preview.rows.length-job.preview.validCount});}
-    if(action==='cancel')job.status='CANCELLED';response.end(JSON.stringify({import:job}));return;
   }
   if (url.pathname === "/merchants") {
     if(request.method==='POST'){let body='';for await(const chunk of request)body+=chunk;additionalMerchant={id:crypto.randomUUID(),shopName:JSON.parse(body).shopName,slug:'additional',status:'TRIAL'};response.end(JSON.stringify({merchant:additionalMerchant}));return;}
@@ -239,33 +220,20 @@ async function ready(check, label, ms = 15000) {
   await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent==='ข้ามไปก่อน').click();true");
   await ready(()=>evaluate("document.querySelectorAll('[aria-invalid=true]').length===3"),'required fields on skip');assert.equal(writes,0);
   await fill('#shopName','UI Validation Store');await fill('#businessCategory','flowers');await fill('#operatingHours','Mon–Fri 09:30–18:00');
-  await fill('[id^=question-]','Delivery?');
-  await evaluate("document.querySelector('form').requestSubmit();true");await ready(()=>evaluate("document.body.innerText.includes('กรอกคำถามและคำตอบให้ครบ')"),'FAQ pair validation');assert.equal(writes,0);
-  await fill('[id^=answer-]','Nationwide delivery');
-  await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent==='+ เพิ่มคำถาม-คำตอบ').click();true");
-  assert.equal(await evaluate("document.querySelectorAll('[id^=question-]').length"),2);
-  await evaluate("document.querySelector('[aria-label=\"ลบคำถามที่ 2\"]').click();true");assert.equal(await evaluate("document.querySelectorAll('[id^=question-]').length"),1);
-  const fileNode=await send('DOM.getDocument');const fileInput=await send('DOM.querySelector',{nodeId:fileNode.root.nodeId,selector:'input[type=file]'});
-  await send('DOM.setFileInputFiles',{nodeId:fileInput.nodeId,files:[path.join(web,'public/templates/catalog.csv')]});
-  await ready(()=>evaluate("document.body.innerText.includes('ยืนยันนำเข้า 1 สินค้า')"),'upload parses preview');assert.equal(importsConfirmed,0,'preview does not auto-import');assert.equal(readiness.store,true);assert.equal(faqs.length,1);
-  await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent==='ยืนยันนำเข้า 1 สินค้า').click();true");
-  await ready(()=>evaluate("document.body.innerText.includes('นำเข้าเสร็จแล้ว: เพิ่ม 1')"),'explicit import confirmation');assert.equal(importsConfirmed,1);
-  await evaluate("(()=>{const transfer=new DataTransfer();transfer.items.add(new File([['name','Cancelled flower'].join(String.fromCharCode(10))],'cancel.csv',{type:'text/csv'}));document.querySelector('input[type=file]').parentElement.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:transfer}));return true;})()");
-  await ready(()=>evaluate("document.body.innerText.includes('cancel.csv') && [...document.querySelectorAll('button')].some(e=>e.textContent==='ยกเลิกการนำเข้า')"),'drag/drop preview');
-  await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent==='ยกเลิกการนำเข้า').click();true");
-  await ready(()=>evaluate("document.body.innerText.includes('ยกเลิกแล้ว ไม่ได้นำเข้าสินค้า')"),'import cancellation');assert.equal(importsConfirmed,1);
+  assert.equal(await evaluate("document.querySelectorAll('#faq-heading,#catalog-heading,[id^=question-],input[type=file]').length"), 0, 'FAQ and catalog upload sections are absent');
   await evaluate("document.querySelector('form').requestSubmit();true");
   await ready(() => evaluate("location.pathname === '/onboarding' && document.querySelector('[role=progressbar]')?.getAttribute('aria-valuenow') === '50'"), "store creation refetch");
   const priorReads = statusReads;
   await send("Page.reload");
   await ready(() => evaluate("document.querySelector('[role=progressbar]')?.getAttribute('aria-valuenow') === '50'"), "refresh persists status");
   assert.ok(statusReads > priorReads);
-  await goto(`/onboarding/store?merchantId=${merchant.id}`,'ข้อมูลพื้นฐานร้าน');assert.equal(await evaluate("document.querySelector('#shopName').value"),merchant.shopName);assert.equal(await evaluate("document.querySelectorAll('[id^=question-]').length"),1);
+  faqs = [{ id: crypto.randomUUID(), question: 'Existing question', answer: 'Existing answer' }];
+  const previousFaqs = structuredClone(faqs);
+  await goto(`/onboarding/store?merchantId=${merchant.id}`,'ข้อมูลพื้นฐานร้าน');assert.equal(await evaluate("document.querySelector('#shopName').value"),merchant.shopName);
   await fill('#description','Changed business description');
-  await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent==='+ เพิ่มคำถาม-คำตอบ').click();true");
-  await fill("[id^=question-]:not([id='question-"+faqs[0].id+"'])",'Incomplete optional FAQ');
   await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent==='ข้ามไปก่อน').click();true");
-  await ready(()=>evaluate("location.pathname==='/onboarding'"),'existing store update');assert.equal(merchant.description,'Changed business description');assert.equal(faqs.length,1);
+  await ready(()=>evaluate("location.pathname==='/onboarding'"),'existing store update');assert.equal(merchant.description,'Changed business description');assert.deepEqual(faqs,previousFaqs,'Updating shop details preserves existing FAQs');
+  if (process.env.CHATTO_UI_STORE_ONLY === '1') { console.log('PASS store creation, required validation, update, FAQ preservation and responsive layouts.'); await send('Browser.close'); return; }
   await goto("/dashboard", "ยินดีต้อนรับกลับมา");
   assert.equal(await evaluate("location.pathname"), "/dashboard", "existing dashboard remains available to store members");
   await evaluate("(()=>{const link=document.querySelector('a[href=\"/merchants\"]');link.closest('details').open=true;link.click();return true;})()");
@@ -396,12 +364,10 @@ async function ready(check, label, ms = 15000) {
   assert.ok(await evaluate("[...document.querySelectorAll('input')].every(e => !e.required)"), 'Saved credentials support omission instead of required re-entry');
   assert.equal(await evaluate("document.querySelector('#channelSecret').type"), "password");
   await captureLineState('line-existing-reloaded.png');
-  await evaluate("[...document.querySelectorAll('a')].find(e => e.textContent === 'ข้ามไปก่อน').click();true");
-  await ready(() => evaluate("location.pathname === '/onboarding' && document.querySelector('[role=progressbar]')?.getAttribute('aria-valuenow') === '50'"), "Skip preserves persisted progress");
-  assert.equal(await evaluate("new URL(location.href).searchParams.get('merchantId')"), merchant.id);
-  await goto(`/onboarding/line?merchantId=${merchant.id}`, "เชื่อมต่อ LINE OA");
+  assert.equal(await evaluate("[...document.querySelectorAll('a,button')].some(e => e.textContent === 'ข้ามไปก่อน')"), false, 'LINE setup has no skip action');
   await evaluate("[...document.querySelectorAll('a')].find(e => e.textContent === 'กลับไปยังการตั้งค่า').click();true");
-  await ready(() => evaluate("location.pathname === '/onboarding'"), "Back to settings");
+  await ready(() => evaluate("location.pathname === '/onboarding' && document.querySelector('[role=progressbar]')?.getAttribute('aria-valuenow') === '50'"), "Back preserves persisted progress");
+  assert.equal(await evaluate("new URL(location.href).searchParams.get('merchantId')"), merchant.id);
   assert.equal(lineMutations, 3); assert.deepEqual(lineConsoleErrors, []);
   checkingLine = false; // Expected HTTP failures below are not unexpected JS errors.
   const readyMetadata = structuredClone(lineCurrent);

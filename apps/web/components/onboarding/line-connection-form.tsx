@@ -23,8 +23,8 @@ const connectedMessage = "LINE OA ของคุณพร้อมใช้ง�
 const confirmationMessage = (channel: LineChannelMetadata) => lineConnected(channel) ? connectedMessage : readyMessage;
 const accessFailure = (error: unknown) => error instanceof LineApiError && [401, 403, 404].includes(error.status);
 
-export function LineConnectionForm({ skipHref, webhookPrefix, merchantId, canEdit, embedded=false, onChanged }: {
-  skipHref: string; webhookPrefix: string | null; merchantId: string; canEdit: boolean; embedded?:boolean; onChanged?:()=>void;
+export function LineConnectionForm({ webhookPrefix, merchantId, canEdit, embedded=false, onChanged }: {
+  webhookPrefix: string | null; merchantId: string; canEdit: boolean; embedded?:boolean; onChanged?:()=>void;
 }) {
   const router = useRouter();
   const form = useRef<HTMLFormElement>(null);
@@ -284,9 +284,6 @@ export function LineConnectionForm({ skipHref, webhookPrefix, merchantId, canEdi
         {loaded && current && <p className={styles.savedHint} role="status">{verifying ? verificationMessage : connected ? connectedMessage : lineWebhookReady(current) ? readyMessage : current.status === "ERROR" ? "ตรวจสอบข้อมูล LINE ไม่สำเร็จ กรุณาแก้ไขข้อมูลแล้วบันทึกหรือตรวจสอบใหม่ก่อนนำ URL ไป Verify" : "บันทึกข้อมูล LINE แล้ว กรุณาตรวจสอบข้อมูลกับ LINE ให้สำเร็จก่อนคัดลอก URL ไป Verify"}</p>}
         {current?.status === "WEBHOOK_PENDING" && <p className={styles.savedHint}>กำลังรอ LINE ยืนยัน Webhook หน้านี้จะตรวจสอบสถานะอัตโนมัติ คุณกลับจากหน้า LINE แล้วดูผลที่นี่ได้</p>}
       </section>
-      <div className={styles.management}>
-        {!embedded&&<Link className={styles.secondary} href={skipHref}>ข้ามไปก่อน</Link>}
-      </div>
       <div className={styles.management}>
         <button className={styles.secondary} type="button" disabled={busy} onClick={() => { setMessage(""); setErrorMessage(""); void load().then(() => router.refresh()); }}>โหลดสถานะใหม่</button>
         {current?.hasCredentials && <button className={styles.secondary} type="button" disabled={!writable} onClick={() => void action("verify")}>ตรวจสอบข้อมูล LINE</button>}

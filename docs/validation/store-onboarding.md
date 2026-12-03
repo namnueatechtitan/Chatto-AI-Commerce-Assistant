@@ -1,5 +1,23 @@
 # Step 3 validation — 2026-10-02
 
+## Store form update — 2026-12-03
+
+Step 3 now contains basic shop details, contact information and address. The FAQ
+editor and catalog upload section have been removed, along with their introductory
+copy. Save requests omit `faqs`, preserving existing FAQ records through the
+backend's optional-field behavior.
+
+The frontend production builds and focused onboarding browser checks passed at
+1920, 1440, 1280, 768, 390 and 320 pixels. Browser checks cover required fields,
+creation, update, persisted progress and preservation of existing FAQs, using an
+isolated API fixture. Run with `CHATTO_UI_STORE_ONLY=1` and
+`CHATTO_UI_API_PORT=4107` against a `.next-validation` build configured for that
+fixture port. Current screenshots are under ignored
+`build/validation/store-form-20261203/`. The earlier report below describes the
+original form before this update.
+
+## Original validation
+
 Implementation and review cover the updated Step 3 screenshot/CSS. After the user
 explicitly confirmed the configured local development database, the reviewed
 additive migration was applied to `chatto_phase2` at localhost:5432. PostgreSQL

@@ -11,13 +11,13 @@ export class QaAdmission {
   private readonly waiting: WaitingRequest[] = [];
   private readonly release = () => this.releaseNext();
 
-  async acquire(signal: AbortSignal): Promise<() => void> {
+  async acquire(signal: AbortSignal, queue = true): Promise<() => void> {
     signal.throwIfAborted();
     if (!this.active) {
       this.active = true;
       return this.release;
     }
-    if (this.waiting.length >= 4) throw new QaCapacityExceeded();
+    if (!queue || this.waiting.length >= 4) throw new QaCapacityExceeded();
     return new Promise((resolve, reject) => {
       const waiter: WaitingRequest = {
         signal,

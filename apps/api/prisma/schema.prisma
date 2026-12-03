@@ -114,6 +114,7 @@ model User {
   googleId                      String?              @unique @map("google_id") @db.VarChar(255)
   lineId                        String?              @unique @map("line_id") @db.VarChar(255)
   sessions                      AuthSession[]
+  playgroundSessions            AiPlaygroundSession[]
   activatedAiSettings           AiSetting[]          @relation("AiActivationActor")
   globalRole                    String               @map("global_role") @db.VarChar(50)
   status                        UserStatus           @default(ACTIVE)
@@ -130,6 +131,7 @@ model User {
 
 model AuthSession {
   aiExecutions AiExecution[]
+  playgroundSessions AiPlaygroundSession[]
   id        String   @id @default(uuid()) @db.Uuid
   tokenHash String   @unique @map("token_hash") @db.VarChar(64)
   userId    String   @map("user_id") @db.Uuid
@@ -205,6 +207,7 @@ model Merchant {
   handoverTickets        HandoverTicket[]
   handoverMessages       HandoverMessage[]
   handoverAssignments    HandoverAssignment[]
+  playgroundSessions     AiPlaygroundSession[]
   createdAt              DateTime                @default(now()) @map("created_at")
   updatedAt              DateTime                @updatedAt @map("updated_at")
 
@@ -279,6 +282,7 @@ model RolePermission {
 
 model MerchantUser {
   aiExecutions    AiExecution[]
+  playgroundSessions AiPlaygroundSession[]
   id              String          @id @default(uuid()) @db.Uuid
   merchantId      String          @db.Uuid @map("merchant_id")
   userId          String          @db.Uuid @map("user_id")
@@ -884,6 +888,7 @@ model AiExecution {
   membership             MerchantUser? @relation(fields: [merchantId, actorMembershipId, actorUserId], references: [merchantId, id, userId], onDelete: NoAction, onUpdate: NoAction, map: "ai_executions_tenant_membership_fkey")
   session                AuthSession? @relation(fields: [sessionAuthorityId, actorUserId], references: [id, userId], onDelete: NoAction, onUpdate: NoAction, map: "ai_executions_actor_session_fkey")
   decision               AiActionLog?
+  pendingPlayground      AiPlaygroundSession? @relation("PendingPlaygroundExecution")
 
   @@unique([merchantId, id])
   @@index([merchantId, requestId])
@@ -914,4 +919,29 @@ model StaffInvitation {
   merchant Merchant @relation(fields:[merchantId], references:[id], onDelete:Cascade)
   @@index([merchantId, status, createdAt])
   @@map("staff_invitations")
+}
+
+// Test-only transcripts. Never related to Customer, Conversation or Message.
+model AiPlaygroundSession {
+  id String @id @default(uuid()) @db.Uuid
+  merchantId String @map("merchant_id") @db.Uuid
+  userId String @map("user_id") @db.Uuid
+  membershipId String @map("membership_id") @db.Uuid
+  authSessionId String @map("auth_session_id") @db.Uuid
+  status String @default("ACTIVE") @db.VarChar(16)
+  history Json @default("[]")
+  pendingExecutionId String? @unique @map("pending_execution_id") @db.Uuid
+  pendingQuestion String? @map("pending_question") @db.VarChar(2500)
+  pendingRequestId String? @map("pending_request_id") @db.Uuid
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  merchant Merchant @relation(fields:[merchantId],references:[id],onDelete:NoAction,onUpdate:NoAction)
+  user User @relation(fields:[userId],references:[id],onDelete:NoAction,onUpdate:NoAction)
+  membership MerchantUser @relation(fields:[merchantId,membershipId,userId],references:[merchantId,id,userId],onDelete:NoAction,onUpdate:NoAction)
+  authSession AuthSession @relation(fields:[authSessionId,userId],references:[id,userId],onDelete:NoAction,onUpdate:NoAction)
+  pendingExecution AiExecution? @relation("PendingPlaygroundExecution",fields:[merchantId,pendingExecutionId],references:[merchantId,id],onDelete:NoAction,onUpdate:NoAction)
+  @@unique([merchantId,pendingExecutionId])
+  @@index([merchantId,userId,status,createdAt])
+  @@map("ai_playground_sessions")
 }

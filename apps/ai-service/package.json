@@ -7,7 +7,8 @@
     "build": "tsc -p tsconfig.json",
     "test": "pnpm build && node --test scripts/local-qa.test.cjs scripts/p1-local-boundary.test.cjs",
     "start": "node dist/index.js",
-    "test:p1": "node --test scripts/p1-local-boundary.test.cjs"
+    "test:p1": "node --test scripts/p1-local-boundary.test.cjs",
+    "test:playground": "pnpm build && node --test scripts/playground-boundary.test.cjs"
   },
   "dependencies": {
     "cors": "^2.8.5",

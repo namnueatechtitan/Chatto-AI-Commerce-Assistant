@@ -58,6 +58,8 @@
 .inbound p, .outbound p { background: #f9f9f9; border: 1px solid #e1e1e1; border-radius: 5px; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .outbound { margin-left: auto; align-items: flex-end; }
 .outbound p { background: #d3ffd9; }
+.aiAttribution {display:inline-flex;align-items:center;gap:6px;}
+.summary strong {display:inline-flex;align-items:center;gap:5px;}
 .inbound time, .outbound time, .outbound small { color: #777; font-size: 10px; }
 .systemEvent { width: fit-content; max-width: 100%; margin: 18px auto; background: #ffe7de; border: 1px dashed #d35d2f; border-radius: 12px; padding: 6px 12px; text-align: center; color: #d35d2f; font-size: 11px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .systemEvent time { display: block; font-size: 9px; margin-top: 4px; }
@@ -130,3 +132,8 @@
 @media (max-width: 1199px) { .workspace { grid-template-columns: minmax(200px,.28fr) minmax(0,.5fr) minmax(170px,.22fr); } }
 @media (max-width: 900px) and (min-width: 768px) { .workspace { grid-template-columns: minmax(210px,.36fr) minmax(0,.64fr); grid-template-rows: 600px auto; height: auto; min-height: 600px; } .room { min-height: 600px; max-height: 700px; } .customerPanel { grid-column: 1 / -1; border-top: 1px solid #cccecd; border-left: none; } }
 @media (max-width: 767px) { .navigation label { width: 100%; } .navigation select { max-width: 80%; font-size: 16px; } .workspace { display: block; height: auto; min-height: 400px; } .room, .customerPanel { display: none; } .detailOpen .list { display: none; } .detailOpen .room { display: flex; min-height: 600px; height: calc(100svh - 170px); } .detailOpen .customerPanel { display: block; border-top: 1px solid #cccecd; border-left: none; } .mobileBack { display: inline-flex; } .roomRows { max-height: 65svh; } .search input, .composer textarea, .detailsCard textarea, .customerPanel select { font-size: 16px; } .issuesPanel { padding: 18px 14px; } .listFilters { font-size: 12px; } .headerActions { margin-left: 0; } .orderBar { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+@media (min-width: 901px) {
+  .workspace {
+    height: calc(100dvh - 160px);
+  }
+}

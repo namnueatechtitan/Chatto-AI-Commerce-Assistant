@@ -24,9 +24,11 @@ export type AiContextSettings = {
 export type AiSettingsResponse = Omit<AiContextSettings, "rules"> & {
   rules: Array<{ id?: string; text: string; sortOrder: number }>;
   canEdit: boolean;
+  policyRevision?:string;
+  configured?:boolean;
 };
 export function settingsForForm(response: AiSettingsResponse): AiContextSettings {
-  const { canEdit: _canEdit, ...settings } = response;
+  const { canEdit: _canEdit, policyRevision:_policyRevision,configured:_configured, ...settings } = response;
   return { ...settings, rules: settings.rules.map((rule, index) => ({ id: rule.id ?? `local-${index}`, text: rule.text })) };
 }
 export type AiContextPayload = Omit<AiContextSettings, "rules"> & { rules: Array<{ id?: string; text: string }> };

@@ -1,10 +1,10 @@
 import { ForbiddenException, Injectable, ServiceUnavailableException } from "@nestjs/common";
-import { type AiExecution, type Prisma } from "@prisma/client";
+import { type AiExecution, type AiPlaygroundSession, type Prisma } from "@prisma/client";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
 import {
-  canonicalHash, CONTRACT_VERSION, MerchantChatRequestSchema, requestDigest, TransportHeadersSchema,
-  type History, type LocalQaResponse, type MerchantChatRequest, type Policy, type TransportHeaders,
+  canonicalHash, CONTRACT_VERSION, HistorySchema, MerchantChatRequestSchema, PlaygroundChatRequestSchema, requestDigest, TransportHeadersSchema,
+  type History, type LocalQaResponse, type MerchantChatRequest, type PlaygroundChatRequest, type Policy, type TransportHeaders,
 } from "@chatto/shared/ai-contract";
 import { assertServiceToken } from "../../auth/service-token";
 import { PrismaService } from "../../prisma/prisma.service";
@@ -14,6 +14,7 @@ import { MerchantAiSettingsService } from "../merchant-ai-settings/merchant-ai-s
 import type { MerchantAiSettings } from "../merchant-ai-settings/merchant-ai-settings.types";
 import { openingStatus } from "../store-information/business-hours";
 import { readKnowledgeVersion } from "../internal-ai/local-knowledge.service";
+import { requireMerchantPermission } from "../store-information/merchant-permissions";
 
 export interface LocalLineChatInput {
   merchantId: string;
@@ -31,6 +32,7 @@ const retrievalOperations: Operation[] = ["knowledge.version", "knowledge.snapsh
 const runtimeEpoch = randomUUID();
 const workerId = "line-worker";
 const runtimeId = "chatto-line";
+const playgroundRuntimeId = "chatto-playground";
 const hashCapability = (capability: string) => createHash("sha256").update(capability).digest("hex");
 
 @Injectable()
@@ -113,11 +115,12 @@ export class LocalAiAuthorityService {
       const execution = await db.aiExecution.findFirst({ where: {
         id: input["x-ai-execution-id"], merchantId: input["x-merchant-id"], requestId: input["x-request-id"],
         capabilityHash: hashCapability(input["x-ai-execution-capability"]), ownerFence: input["x-ai-owner-fence"],
-        workerId: input["x-ai-worker-id"], purpose: "chat_line", runtimeId, runtimeEpoch,
+        workerId: input["x-ai-worker-id"], purpose:{in:["chat_line","ai_playground"]}, runtimeId:{in:[runtimeId,playgroundRuntimeId]}, runtimeEpoch,
         authorizationState: "live", resourceState: "owned", workDeadline: { gt: new Date() },
       } });
       if (!execution) throw new ForbiddenException("AI execution is unavailable");
-      const policy = await this.currentPolicy(db, execution, this.job(execution));
+      if(execution.runtimeId!==(execution.purpose==="ai_playground"?playgroundRuntimeId:runtimeId))throw new ForbiddenException("Invalid execution purpose");
+      const policy = execution.purpose==="ai_playground" ? (await this.validatePlayground(db,execution)).policy : await this.currentPolicy(db, execution, this.job(execution));
       if (operation && !policy.allowed_operations.includes(operation)) throw new ForbiddenException("AI operation is unavailable");
       return { merchantId: execution.merchantId, deadlineAtMs: execution.workDeadline.getTime(),
         policy, requestDigest: execution.requestDigest };
@@ -126,7 +129,7 @@ export class LocalAiAuthorityService {
 
   async reserve(db: Prisma.TransactionClient, job: LocalLineChatInput, response: LocalQaResponse): Promise<boolean> {
     const execution = await db.aiExecution.findFirst({ where: { id: response.execution_id,
-      merchantId: job.merchantId, requestId: job.eventId, inboundMessageId: job.messageId, runtimeId, runtimeEpoch,
+      merchantId: job.merchantId, requestId: job.eventId, inboundMessageId: job.messageId, purpose:"chat_line", runtimeId, runtimeEpoch,
       authorizationState: "live", resourceState: "owned", decisionState: "pending", decisionDeadline: { gt: new Date() } } });
     if (!execution) throw new ForbiddenException("AI decision is unavailable");
     await this.currentPolicy(db, execution, job);
@@ -155,7 +158,7 @@ export class LocalAiAuthorityService {
 
   async deliverable(db: Prisma.TransactionClient, job: LocalLineChatInput, response: LocalQaResponse): Promise<boolean> {
     const execution = await db.aiExecution.findFirst({ where: { id: response.execution_id, merchantId: job.merchantId,
-      requestId: job.eventId, inboundMessageId: job.messageId, deliveryState: "reserved", deliveryDeadline: { gt: new Date() } } });
+      requestId: job.eventId, inboundMessageId: job.messageId, purpose:"chat_line", deliveryState: "reserved", deliveryDeadline: { gt: new Date() } } });
     if (!execution || execution.activationEpoch?.toISOString() !== job.activationEpoch || execution.credentialRevision !== job.revision)
       return false;
     const merchant = await db.merchant.findUnique({ where: { id: job.merchantId }, select: { aiPolicyRevision: true } });
@@ -219,7 +222,7 @@ export class LocalAiAuthorityService {
     return { merchant, message };
   }
 
-  private policy(profile: MerchantAiSettings, message: string, revision: bigint): Policy {
+  policy(profile: MerchantAiSettings, message: string, revision: bigint): Policy {
     const resolved = this.policyResolver.resolve(profile, message);
     const value: Omit<Policy, "identity"> = {
       mode: "conservative-v1", denied: resolved.denied, revision: revision.toString(),
@@ -230,6 +233,233 @@ export class LocalAiAuthorityService {
       allows_history: resolved.history, general_knowledge_allowed: profile.fallbackBehavior === "general_knowledge",
     };
     return { ...value, identity: canonicalHash({ profile, policy: value }) };
+  }
+
+  async validatePlayground(
+    db: Prisma.TransactionClient,
+    execution: AiExecution,
+  ) {
+    if (
+      execution.purpose !== "ai_playground" ||
+      execution.runtimeId !== playgroundRuntimeId ||
+      execution.runtimeEpoch !== runtimeEpoch ||
+      execution.workDeadline <= new Date()
+    )
+      throw new ForbiddenException("Test execution unavailable");
+    const session = await db.aiPlaygroundSession.findFirst({
+      where: {
+        merchantId: execution.merchantId,
+        pendingExecutionId: execution.id,
+        status: "ACTIVE",
+        expiresAt: { gt: new Date() },
+        userId: execution.actorUserId!,
+        membershipId: execution.actorMembershipId!,
+        authSessionId: execution.sessionAuthorityId!,
+      },
+    });
+    if (!session?.pendingQuestion)
+      throw new ForbiddenException("Test session unavailable");
+    await requireMerchantPermission(
+      db,
+      session.userId,
+      session.merchantId,
+      "ai.configure",
+    );
+    const auth = await db.authSession.findFirst({
+      where: {
+        id: session.authSessionId,
+        userId: session.userId,
+        expiresAt: { gt: new Date() },
+      },
+    });
+    if (!auth) throw new ForbiddenException("Session revoked");
+    const merchant = await db.merchant.findFirst({
+      where: { id: session.merchantId, status: { in: ["ACTIVE", "TRIAL"] } },
+      select: { aiPolicyRevision: true },
+    });
+    if (!merchant || merchant.aiPolicyRevision !== execution.policyRevision)
+      throw new ForbiddenException("AI settings changed");
+    const policy = this.policy(
+      await this.settings.getSettingsForMerchant(session.merchantId, db),
+      session.pendingQuestion,
+      merchant.aiPolicyRevision,
+    );
+    if (policy.identity !== execution.policyIdentity)
+      throw new ForbiddenException("AI policy changed");
+    return { session, policy };
+  }
+
+  async issuePlayground(
+    db: Prisma.TransactionClient,
+    session: AiPlaygroundSession,
+    text: string,
+    messageId: string,
+    deadline: Date,
+  ) {
+    const member = await requireMerchantPermission(
+      db,
+      session.userId,
+      session.merchantId,
+      "ai.configure",
+    );
+    if (
+      !(await db.authSession.findFirst({
+        where: {
+          id: session.authSessionId,
+          userId: session.userId,
+          expiresAt: { gt: new Date() },
+        },
+      }))
+    )
+      throw new ForbiddenException("Session revoked");
+    const merchant = await db.merchant.findFirst({
+      where: { id: session.merchantId, status: { in: ["ACTIVE", "TRIAL"] } },
+      select: {
+        shopName: true,
+        aiPolicyRevision: true,
+        businessSchedule: true,
+        timeZone: true,
+      },
+    });
+    if (!merchant) throw new ForbiddenException("Store unavailable");
+    const profile = await this.settings.getSettingsForMerchant(
+        session.merchantId,
+        db,
+      ),
+      policy = this.policy(profile, text, merchant.aiPolicyRevision);
+    const stored = session.history as unknown as Array<
+      History & { diagnostics?: unknown }
+    >;
+    const history = policy.allows_history
+      ? stored
+          .slice(-8)
+          .map((row) =>
+            HistorySchema.parse({
+              id: row.id,
+              sender_type: row.sender_type,
+              content: row.content,
+              created_at: row.created_at,
+              decision: row.decision,
+              response_class: row.response_class,
+            }),
+          )
+      : [];
+    const id = randomUUID(),
+      capability = randomBytes(32).toString("base64url"),
+      owner = {
+        runtime_id: playgroundRuntimeId,
+        runtime_epoch: runtimeEpoch,
+        execution_id: id,
+        worker_id: "playground",
+        owner_fence: randomUUID(),
+      };
+    const status = policy.allows_knowledge_evidence
+      ? openingStatus(merchant.businessSchedule, merchant.timeZone)
+      : null;
+    const businessHours = status?.known
+      ? {
+          evaluated_at: status.evaluatedAt!,
+          knowledge_version: await readKnowledgeVersion(db, session.merchantId),
+          text:
+            profile.language === "th"
+              ? `ณ ${status.evaluatedAt} (${merchant.timeZone}) ร้าน${status.open ? "เปิดอยู่" : "ปิดอยู่"} วันนี้ (${status.day}) ${status.start ? `เปิด ${status.start}–${status.end}` : "ปิดทำการทั้งวัน"}`
+              : `As of ${status.evaluatedAt} (${merchant.timeZone}), the store is ${status.open ? "open" : "closed"}. Today's hours: ${status.start ? `${status.start}–${status.end}` : "closed all day"}.`,
+        }
+      : undefined;
+    const draft: PlaygroundChatRequest = {
+      schema_version: CONTRACT_VERSION,
+      purpose: "ai_playground",
+      request_id: messageId,
+      merchant_id: session.merchantId,
+      conversation_id: session.id,
+      message: { id: messageId, text, timestamp: new Date().toISOString() },
+      ai_options: {
+        backend_retrieval: true,
+        language: profile.language,
+        top_k: 5,
+        response_class: "merchant_qa",
+      },
+      execution: {
+        id,
+        deadline_at_ms: deadline.getTime(),
+        policy_identity: policy.identity,
+        policy_revision: policy.revision,
+        request_digest: "",
+        purpose: "ai_playground",
+        owner,
+      },
+      policy,
+      ai_context: {
+        policy_denied: policy.denied,
+        vector_sync_allowed: false,
+        conversation_history: history,
+        ...(businessHours ? { business_hours: businessHours } : {}),
+        merchant_settings: {
+          merchant_id: session.merchantId,
+          store_name: merchant.shopName,
+          bot_name: profile.assistantName,
+          default_language: profile.language,
+          ai_tone: profile.tone,
+          rules: profile.rules.map((r) => r.text),
+          enabled_features: {
+            product_qa: true,
+            recommendation: profile.capabilities.recommendProducts,
+            checkout: false,
+            memory: profile.capabilities.rememberCustomerInterest,
+            human_handover: true,
+          },
+          ai_profile: profile,
+        },
+      },
+      response_class: "merchant_qa",
+    };
+    draft.execution.request_digest = requestDigest(draft);
+    const request = PlaygroundChatRequestSchema.parse(draft);
+    await db.aiExecution.create({
+      data: {
+        id,
+        merchantId: session.merchantId,
+        requestId: messageId,
+        purpose: "ai_playground",
+        requestDigest: request.execution.request_digest,
+        capabilityHash: hashCapability(capability),
+        actorUserId: session.userId,
+        actorMembershipId: member.id,
+        sessionAuthorityId: session.authSessionId,
+        policyIdentity: policy.identity,
+        policyRevision: merchant.aiPolicyRevision,
+        allowedOperations: policy.allowed_operations,
+        responseClass: "merchant_qa",
+        workDeadline: deadline,
+        decisionDeadline: deadline,
+        deliveryDeadline: deadline,
+        decisionState: "pending",
+        deliveryState: "not_applicable",
+        runtimeId: playgroundRuntimeId,
+        runtimeEpoch,
+      },
+    });
+    await db.aiExecution.update({
+      where: { id },
+      data: {
+        authorizationState: "live",
+        resourceState: "owned",
+        workerId: owner.worker_id,
+        ownerFence: owner.owner_fence,
+        rowVersion: { increment: 1 },
+      },
+    });
+    return {
+      request,
+      headers: {
+        "x-request-id": messageId,
+        "x-merchant-id": session.merchantId,
+        "x-ai-execution-id": id,
+        "x-ai-execution-capability": capability,
+        "x-ai-owner-fence": owner.owner_fence,
+        "x-ai-worker-id": owner.worker_id,
+      } satisfies TransportHeaders,
+    };
   }
 
   private async history(db: Prisma.TransactionClient, job: LocalLineChatInput, before: Date): Promise<History[]> {

@@ -32,7 +32,9 @@
     "prisma:seed": "node ./scripts/prisma-runner.cjs db seed",
     "prisma:studio": "node ./scripts/prisma-runner.cjs studio --browser none",
     "test:store-management": "npm run build && node --test tests/store-hours-ai.test.cjs",
-    "test:store-management:db": "npm run build && node --test tests/store-management-db.test.cjs"
+    "test:store-management:db": "npm run build && node --test tests/store-management-db.test.cjs",
+    "test:playground:db": "npm run build && node --test tests/ai-settings-playground-db.test.cjs",
+    "test:playground:live": "node tests/ai-playground-live-smoke.cjs"
   },
   "prisma": {
     "seed": "node ./scripts/seed-runner.cjs"

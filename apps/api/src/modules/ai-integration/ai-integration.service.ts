@@ -1,5 +1,5 @@
-import { BadGatewayException, Injectable, ServiceUnavailableException } from "@nestjs/common";
-import { LocalQaResponseSchema, type LocalQaResponse } from "@chatto/shared/ai-contract";
+import { BadGatewayException, GatewayTimeoutException, Injectable, ServiceUnavailableException } from "@nestjs/common";
+import { LocalQaResponseSchema, type LocalQaResponse, type LocalQaRequest, type PlaygroundChatRequest, type TransportHeaders } from "@chatto/shared/ai-contract";
 import { configuredServiceToken } from "../../auth/service-token";
 import { LocalAiAuthorityService, type LocalLineChatInput } from "./local-ai-authority.service";
 
@@ -9,29 +9,40 @@ export class AiIntegrationService {
 
   async chat(job: LocalLineChatInput): Promise<LocalQaResponse> {
     if (process.env.AI_RUNTIME_ENABLED !== "true") throw new ServiceUnavailableException("Local AI is disabled");
-    const serviceToken = configuredServiceToken("AI_SERVICE_TOKEN");
     const workDeadline = new Date(Date.now() + this.workBudget());
     const { request, headers } = await this.authority.issue(job, workDeadline);
-    const budget = workDeadline.getTime() - Date.now();
+    return this.execute(request,headers);
+  }
+
+  playground(request:PlaygroundChatRequest,headers:TransportHeaders,signal:AbortSignal){
+    return this.execute(request,headers,signal);
+  }
+
+  private async execute(request:LocalQaRequest,headers:TransportHeaders,signal?:AbortSignal):Promise<LocalQaResponse>{
+    if(process.env.AI_RUNTIME_ENABLED!=="true")throw new ServiceUnavailableException("Local AI is disabled");
+    const serviceToken=configuredServiceToken("AI_SERVICE_TOKEN");
+    const budget = request.execution.deadline_at_ms - Date.now();
     if (budget <= 0) throw new ServiceUnavailableException("Local AI deadline expired");
     try {
       const base = new URL(process.env.AI_SERVICE_BASE_URL ?? "http://127.0.0.1:5000");
       if (base.protocol !== "http:" || !["localhost", "127.0.0.1", "[::1]", "ai-service", "host.docker.internal"].includes(base.hostname) ||
         base.pathname !== "/" || base.username || base.password || base.search || base.hash) throw new Error("Invalid local AI URL");
-      const url = new URL("/local/chat", base);
+      const url = new URL(request.purpose==="ai_playground"?"/local/playground":"/local/chat", base);
       const response = await fetch(url, {
-        method: "POST", redirect: "error", signal: AbortSignal.timeout(budget),
+        method: "POST", redirect: "error", signal: signal?AbortSignal.any([signal,AbortSignal.timeout(budget)]):AbortSignal.timeout(budget),
         headers: { ...headers, Authorization: `Bearer ${serviceToken}`, "Content-Type": "application/json" },
         body: JSON.stringify(request),
       });
-      if (!response.ok) throw new Error("AI service unavailable");
+      if (!response.ok){const body=await response.json().catch(()=>null) as {error?:{code?:string}}|null;if(body?.error?.code==="CAPACITY_EXCEEDED")throw new ServiceUnavailableException({code:"AI_BUSY",message:"AI is busy"});throw new Error("AI service unavailable");}
       const result = LocalQaResponseSchema.parse(await response.json());
-      if (result.execution_id !== request.execution.id || result.request_id !== job.eventId || result.merchant_id !== job.merchantId ||
-        result.conversation_id !== job.conversationId || result.message_id !== job.messageId || Date.now() >= workDeadline.getTime()) {
+      if (result.execution_id !== request.execution.id || result.request_id !== request.request_id || result.merchant_id !== request.merchant_id ||
+        result.conversation_id !== request.conversation_id || result.message_id !== request.message.id || Date.now() >= request.execution.deadline_at_ms) {
         throw new Error("Invalid AI response identity");
       }
       return result;
-    } catch {
+    } catch(error) {
+      if(error instanceof ServiceUnavailableException)throw error;
+      if(error instanceof Error&&["TimeoutError","AbortError"].includes(error.name))throw new GatewayTimeoutException({code:"AI_TIMEOUT",message:"Local AI timed out"});
       throw new BadGatewayException("Local AI could not complete the reply");
     }
   }

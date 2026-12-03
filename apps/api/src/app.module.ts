@@ -34,6 +34,7 @@ import { RolesModule } from "./modules/roles.module";
 import { UsersModule } from "./modules/users.module";
 import { VectorDocumentsModule } from "./modules/vector-documents.module";
 import { AiIntegrationModule } from "./modules/ai-integration/ai-integration.module";
+import { AiPlaygroundModule } from "./modules/ai-playground/ai-playground.module";
 import { InternalAiModule } from "./modules/internal-ai/internal-ai.module";
 import { MerchantLineModule } from "./modules/merchant-line/merchant-line.module";
 import { MerchantActivationModule } from "./modules/merchant-activation/merchant-activation.module";
@@ -53,6 +54,7 @@ import { validateProductionServiceCredentials } from "./auth/service-token-polic
     HealthModule,
     AuthModule,
     AiIntegrationModule,
+    AiPlaygroundModule,
     InternalAiModule,
     UsersModule,
     MerchantsModule,

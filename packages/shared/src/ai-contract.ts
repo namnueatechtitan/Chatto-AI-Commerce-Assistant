@@ -175,6 +175,25 @@ const MerchantChatRequestShapeSchema = z.strictObject({
 export const MerchantChatRequestSchema = MerchantChatRequestShapeSchema.superRefine(refineMerchantChatRequest);
 export type MerchantChatRequest = z.infer<typeof MerchantChatRequestSchema>;
 
+// Playground uses the same QA engine with explicit test identity, never synthetic LINE credentials.
+const PlaygroundChatRequestShapeSchema = z.strictObject({
+  schema_version: z.literal(CONTRACT_VERSION), purpose: z.literal("ai_playground"),
+  request_id: UuidSchema, merchant_id: UuidSchema, conversation_id: UuidSchema,
+  message: z.strictObject({id:UuidSchema,text:z.string().trim().min(1).max(2500).refine(wellFormed),timestamp:TimestampSchema}),
+  ai_options: MerchantChatRequestShapeSchema.shape.ai_options,
+  policy: PolicySchema, ai_context: MerchantChatRequestShapeSchema.shape.ai_context,
+  execution: z.strictObject({id:UuidSchema,deadline_at_ms:TimeSchema,policy_identity:HashSchema,
+    policy_revision:RevisionSchema,request_digest:HashSchema,purpose:z.literal("ai_playground"),owner:RuntimeOwnerSchema}),
+  response_class:z.literal("merchant_qa"),
+});
+export const PlaygroundChatRequestSchema=PlaygroundChatRequestShapeSchema.superRefine((v,ctx)=>{
+  chatCommon(v,ctx);refineMerchantContext(v,ctx);
+  check(ctx,v.execution.id===v.execution.owner.execution_id,"Execution owner mismatch");
+  check(ctx,v.request_id===v.message.id&&v.execution.owner.runtime_id==="chatto-playground"&&v.execution.owner.worker_id==="playground","Test runtime binding mismatch");
+});
+export type PlaygroundChatRequest=z.infer<typeof PlaygroundChatRequestSchema>;
+export type LocalQaRequest=MerchantChatRequest|PlaygroundChatRequest;
+
 export const SafeGeneralContextSchema = z.strictObject({
   "question": z.string().min(1).max(10000).refine(wellFormed, 'Invalid Unicode'),
   "language": z.enum(["th","en"]),
@@ -1217,13 +1236,16 @@ function refineSettings(v: z.infer<typeof SettingsShapeSchema>, ctx: z.Refinemen
     v.enabled_features.product_qa===true, "Legacy capability projection mismatch");
   check(ctx, unique(p.rules.map(r=>r.sortOrder)) && unique(p.rules.filter(r=>r.id).map(r=>r.id)), "Duplicate rule identity/order");
 }
-function chatCommon(v: MerchantChatRequest | GeneralChatRequest, ctx: z.RefinementCtx): void {
+function chatCommon(v: MerchantChatRequest | GeneralChatRequest | PlaygroundChatRequest, ctx: z.RefinementCtx): void {
   check(ctx, nonblank(v.message.text) && v.execution.policy_identity===v.policy.identity && v.execution.policy_revision===v.policy.revision &&
     v.execution.request_digest===requestDigest(v), "Chat immutable binding mismatch");
   withinBody(v,ctx);
 }
 function refineMerchantChatRequest(v: z.infer<typeof MerchantChatRequestShapeSchema>, ctx: z.RefinementCtx): void {
   chatCommon(v,ctx);
+  refineMerchantContext(v,ctx);
+}
+function refineMerchantContext(v: Pick<MerchantChatRequest,"ai_context"|"policy"|"merchant_id"|"ai_options">, ctx:z.RefinementCtx):void {
   const c=v.ai_context,s=c.merchant_settings,p=v.policy,caps=s.ai_profile.capabilities;
   check(ctx, s.merchant_id===v.merchant_id && s.default_language===v.ai_options.language && c.policy_denied===p.denied, "Merchant context mismatch");
   const disabled=Object.entries(caps).filter(([,enabled])=>!enabled).map(([name])=>name);

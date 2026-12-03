@@ -1,7 +1,7 @@
 import {
   ErrorSchema,
   MAX_BODY_BYTES,
-  type MerchantChatRequest,
+  type LocalQaRequest,
   type TransportHeaders,
 } from "@chatto/shared/ai-contract";
 import {
@@ -23,7 +23,7 @@ export class BackendCallbackError extends Error {
 export class HttpKnowledgeBackend {
   private readonly baseUrl: URL;
 
-  constructor(private readonly request: MerchantChatRequest, private readonly headers: TransportHeaders) {
+  constructor(private readonly request: LocalQaRequest, private readonly headers: TransportHeaders) {
     const url = new URL(process.env.INTERNAL_API_BASE_URL ?? "http://127.0.0.1:4000");
     if (url.protocol !== "http:" || !["localhost", "127.0.0.1", "[::1]", "api", "host.docker.internal"].includes(url.hostname) ||
       url.pathname !== "/" || url.username || url.password || url.search || url.hash) {

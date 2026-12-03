@@ -25,7 +25,7 @@ export interface MerchantAiSettings {
 }
 // The only application defaults. Neither browser nor LLM invents a second set.
 export const DEFAULT_MERCHANT_AI_SETTINGS: Readonly<MerchantAiSettings> = Object.freeze({
-  assistantName: "Chatto Assistant", pronoun: "ดิฉัน / ค่ะ", tone: "friendly", language: "th",
+  assistantName: "Chatto", pronoun: "ดิฉัน / ค่ะ", tone: "friendly", language: "th",
   useEmoji: true, responseLength: "medium",
   capabilities: Object.freeze({ recommendProducts: true, checkStock: true, compareProducts: true,
     answerFaq: true, showPrices: true, rememberCustomerInterest: true, showPromotions: true,

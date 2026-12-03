@@ -62,6 +62,7 @@ function inMemoryDatabase() {
       },
     },
     authSession: {
+      updateMany:async({where,data})=>{let count=0;for(const [key,row] of sessions)if(key===where.tokenHash){Object.assign(row,data);count++;}return{count};},
       create: async ({ data }) => sessions.set(data.tokenHash, data),
       findUnique: async ({ where }) => {
         const session = sessions.get(where.tokenHash);

@@ -3,9 +3,9 @@ import { configuredServiceToken } from "../../auth/service-token";
 
 @Injectable()
 export class AiAvailabilityService {
-  async assertReady(): Promise<void> {
+  async assertReady(requireLine = true): Promise<void> {
     try {
-      if (process.env.AI_RUNTIME_ENABLED !== "true" || process.env.LINE_REPLY_ENABLED !== "true") throw new Error();
+      if (process.env.AI_RUNTIME_ENABLED !== "true" || (requireLine && process.env.LINE_REPLY_ENABLED !== "true")) throw new Error();
       const base = new URL(process.env.AI_SERVICE_BASE_URL ?? "http://127.0.0.1:5000");
       if (base.protocol !== "http:" || !["localhost", "127.0.0.1", "[::1]", "ai-service", "host.docker.internal"].includes(base.hostname) ||
         base.pathname !== "/" || base.username || base.password || base.search || base.hash) throw new Error();

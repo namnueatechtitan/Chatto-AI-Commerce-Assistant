@@ -1,5 +1,7 @@
 # P1 wire amendment — 2026-11-28
 
+2026-12-03 additive extension: the AI Settings Playground has a separate, closed `PlaygroundChatRequestSchema` with purpose `ai_playground`; it does not relax the production LINE request schema below. Actor/session authority, endpoint details and test-only side-effect limits are documented in [AI Settings and isolated AI Playground](../architecture/ai-settings-playground.md). The implementation source of both request schemas is `packages/shared/src/ai-contract.ts`.
+
 This amendment records NEW technical selections authorized by the P1 blocker-resolution request. They are not historical approvals in reports 01–06. Behavioral authority remains Part06 AR01–AR08, A01–A11, PD01–PD04 and G01–G11. CB01 follows AR02; CB02 follows AR01/AR06; CB03 follows AR05/AR08/PD01. Historical AI sections below are superseded; other product scope is unchanged.
 
 P1 implements validation and unavailable boundaries only. No valid schema grants tenant authority, proves evidence, releases capacity or permits inference. Backend persistence, policy authorization, entity resolution, SQL, receipts, resource admission and ledger writers remain P2–P7 responsibilities.

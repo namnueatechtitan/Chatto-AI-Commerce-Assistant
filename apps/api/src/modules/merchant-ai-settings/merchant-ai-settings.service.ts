@@ -1,9 +1,10 @@
-import { BadRequestException, ForbiddenException, HttpException, Injectable, ServiceUnavailableException } from "@nestjs/common";
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, ServiceUnavailableException } from "@nestjs/common";
 import { AiFallbackBehavior, AiResponseLength, Prisma } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
 import { StoreInformationService } from "../store-information/store-information.service";
-import { UpdateMerchantAiSettingsDto } from "./merchant-ai-settings.dto";
+import { UpdateAiFaqDto, UpdateMerchantAiSettingsDto } from "./merchant-ai-settings.dto";
 import { AI_TONES, DEFAULT_MERCHANT_AI_SETTINGS, MerchantAiSettings } from "./merchant-ai-settings.types";
+import { readKnowledgeVersion } from "../internal-ai/local-knowledge.service";
 
 const lengthToDb = { short: AiResponseLength.SHORT, medium: AiResponseLength.MEDIUM, detailed: AiResponseLength.DETAILED };
 const fallbackToDb = { notify_and_handoff: AiFallbackBehavior.NOTIFY_AND_HANDOFF, handoff_immediately: AiFallbackBehavior.HANDOFF_IMMEDIATELY, general_knowledge: AiFallbackBehavior.GENERAL_KNOWLEDGE };
@@ -50,13 +51,16 @@ export class MerchantAiSettingsService {
     return this.sanitized(() => this.prisma.$transaction(async tx => {
       const membership = await this.ownership.authorize(userId, merchantId, false, tx);
       if(membership.role.name!=="Owner")throw new ForbiddenException("AI configuration remains Owner-only");
-      return { ...await this.getSettingsForMerchant(merchantId, tx), canEdit: membership.role.name === "Owner" && ["ACTIVE", "TRIAL"].includes(membership.merchant.status) };
+      const merchant=await tx.merchant.findUniqueOrThrow({where:{id:merchantId},select:{aiPolicyRevision:true}});
+      const configured=!!await tx.aiSetting.findUnique({where:{merchantId},select:{id:true}});
+      return { ...await this.getSettingsForMerchant(merchantId, tx),configured,policyRevision:merchant.aiPolicyRevision.toString(), canEdit: membership.role.name === "Owner" && ["ACTIVE", "TRIAL"].includes(membership.merchant.status) };
     }, { isolationLevel: "RepeatableRead" }));
   }
   update(userId: string, merchantId: string, input: UpdateMerchantAiSettingsDto) {
     return this.sanitized(() => this.prisma.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${merchantId}))`;
       await this.ownership.authorize(userId, merchantId, true, tx);
+      if(input.policyRevision!==undefined){const merchant=await tx.merchant.findUniqueOrThrow({where:{id:merchantId},select:{aiPolicyRevision:true}});if(merchant.aiPolicyRevision.toString()!==input.policyRevision)throw new ConflictException("AI settings changed; reload before saving");}
       const current = await tx.aiSetting.findUnique({ where: { merchantId }, select: { id: true } });
       const ids = (input.rules ?? []).flatMap(rule => rule.id ? [rule.id] : []);
       if (new Set(ids).size !== ids.length) throw new BadRequestException("Duplicate AI rule IDs");
@@ -91,7 +95,97 @@ export class MerchantAiSettingsService {
         }
         await tx.aiSetting.update({ where: { id: row.id, merchantId }, data: { rulesConfigured: true } });
       }
-      return { ...await this.getSettingsForMerchant(merchantId, tx), canEdit: true };
+      const revision=await tx.merchant.findUniqueOrThrow({where:{id:merchantId},select:{aiPolicyRevision:true}});
+      return { ...await this.getSettingsForMerchant(merchantId, tx),configured:true,policyRevision:revision.aiPolicyRevision.toString(), canEdit: true };
     }));
   }
+  faqs(userId: string, merchantId: string) {
+    return this.sanitized(() =>
+      this.prisma.$transaction(
+        async (tx) => {
+          const member = await this.ownership.authorize(
+            userId,
+            merchantId,
+            false,
+            tx,
+          );
+          if (member.role.name !== "Owner")
+            throw new ForbiddenException("AI configuration remains Owner-only");
+          return this.faqSnapshot(tx, merchantId);
+        },
+        { isolationLevel: "RepeatableRead" },
+      ),
+    );
+  }
+  private async faqSnapshot(tx: Prisma.TransactionClient, merchantId: string) {
+    const rows = await tx.knowledgeBaseDocument.findMany({
+      where: { merchantId, type: "faq", status: "ACTIVE" },
+      select: { id: true, title: true, content: true },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    });
+    return {
+      faqs: rows.map((row) => ({
+        id: row.id,
+        question: row.title,
+        answer: row.content,
+      })),
+      knowledgeRevision: await readKnowledgeVersion(tx, merchantId),
+    };
+  }
+  updateFaqs(userId: string, merchantId: string, input: UpdateAiFaqDto) {
+    return this.sanitized(() =>
+      this.prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${merchantId}))`;
+        await this.ownership.authorize(userId, merchantId, true, tx);
+        if (
+          (await readKnowledgeVersion(tx, merchantId)) !==
+          input.knowledgeRevision
+        )
+          throw new ConflictException(
+            "Knowledge changed; reload before saving",
+          );
+        await this.ownership.saveFaqs(tx, merchantId, input.faqs);
+        // Legacy onboarding saves FAQ with informationRevision; invalidate stale
+        // legacy drafts without rewriting any merchant business/contact fields.
+        await tx.merchant.update({
+          where: { id: merchantId },
+          data: { informationRevision: { increment: 1 } },
+        });
+        return this.faqSnapshot(tx, merchantId);
+      }),
+    );
+  }
+  support(userId: string, merchantId: string) {
+    return this.sanitized(() =>
+      this.prisma.$transaction(async (tx) => {
+        const member = await this.ownership.authorize(
+          userId,
+          merchantId,
+          false,
+          tx,
+        );
+        if (member.role.name !== "Owner")
+          throw new ForbiddenException("AI configuration remains Owner-only");
+        const [products, documents] = await Promise.all([
+          tx.product.count({ where: { merchantId, status: "ACTIVE" } }),
+          tx.knowledgeBaseDocument.count({
+            where: {
+              merchantId,
+              type: { in: ["faq", "store_profile"] },
+              status: "ACTIVE",
+            },
+          }),
+        ]);
+        return {
+          products,
+          documents,
+          stock: "unavailable",
+          prices: "unavailable",
+          promotions: "published_faq_only",
+          memory: "unavailable_long_term",
+        };
+      }),
+    );
+  }
+
 }

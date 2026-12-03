@@ -8,6 +8,7 @@ import { CustomerAvatar } from "../dashboard/conversation-workspace";
 import { HumanMessageComposer } from "./human-message-composer";
 import { ConversationControl } from "./conversation-control";
 import styles from "./conversations.module.css";
+import { ChattoAIAvatar } from "../ai/chatto-ai-avatar";
 
 export function StatusBadge({ status }: { status: string }) {
   const label = status === "HANDOVER_REQUESTED" || ["OPEN", "ASSIGNED"].includes(status) ? "รอรับช่วงต่อ" : status === "HUMAN_ACTIVE" || status === "IN_PROGRESS" ? "แอดมินดูแลอยู่" : ["RESOLVED", "CLOSED"].includes(status) ? "แก้ไขแล้ว" : "AI ดูแลอยู่";
@@ -62,7 +63,7 @@ export function ConversationRoom({ merchantId, id, issueId, onBack }: { merchant
       </header>
       {actions.error && <p className={styles.feedback} role="alert">{actions.error}</p>}
       {data.permissions.canResolveIssue && ticket && <details className={styles.resolve}><summary>แก้ไขปัญหานี้แล้ว</summary><p>ยืนยันว่าจัดการปัญหาลูกค้าเรียบร้อยแล้ว</p><button className={styles.outline} disabled={actions.pending} onClick={() => void actions.change("resolve", { issueId: ticket.id })}>ยืนยันแก้ไขแล้ว</button></details>}
-      <div className={styles.summary}><strong>✦ สรุปโดย AI :</strong><span>{ticket?.summary || "ยังไม่มีสรุปที่บันทึกไว้"}</span>{ticket?.summary && <small>สรุปที่บันทึกไว้ อาจไม่รวมข้อความล่าสุด</small>}</div>
+      <div className={styles.summary}><strong><ChattoAIAvatar size={20}/>สรุปโดย AI :</strong><span>{ticket?.summary || "ยังไม่มีสรุปที่บันทึกไว้"}</span>{ticket?.summary && <small>สรุปที่บันทึกไว้ อาจไม่รวมข้อความล่าสุด</small>}</div>
       <dl className={styles.orderBar}>{["สินค้า", "ออเดอร์", "ยอดรวม", "สถานะ"].map(label => <div key={label}><dt>{label}</dt><dd>ไม่มีข้อมูลออเดอร์ที่เชื่อมโยง</dd></div>)}</dl>
       <div className={styles.timeline} ref={viewport} aria-busy={history.isLoading} onScroll={event => { const el = event.currentTarget; nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; if (nearBottom.current) read(); }}>
         {history.error ? <p role="alert">{history.error}<button onClick={history.refresh}>ลองใหม่</button></p> : history.isLoading ? <p role="status">กำลังโหลดข้อความ…</p> : <>
@@ -73,7 +74,7 @@ export function ConversationRoom({ merchantId, id, issueId, onBack }: { merchant
             {(index === 0 || thaiDay(history.messages[index - 1].timestamp) !== thaiDay(message.timestamp)) && <p className={styles.day}>{thaiDay(message.timestamp)}</p>}
             <div data-message-id={message.id} data-sender={message.senderType} className={message.senderType === "SYSTEM" ? styles.systemEvent : message.senderType === "CUSTOMER" ? styles.inbound : styles.outbound}>
               {message.senderType === "CUSTOMER" && <div className={styles.messageAvatar}><CustomerAvatar message={{ customerAvatar: data.customer.pictureUrl ?? undefined }} /></div>}
-              {message.senderType !== "SYSTEM" && <span>{message.senderType === "CUSTOMER" ? data.customer.displayName : message.senderType === "AI" ? "Chatto AI" : `${message.senderName || "แอดมิน"} · ผู้ดูแล`}</span>}
+              {message.senderType !== "SYSTEM" && <span className={message.senderType==="AI"?styles.aiAttribution:undefined}>{message.senderType === "CUSTOMER" ? data.customer.displayName : message.senderType === "AI" ? <><ChattoAIAvatar size={28}/>Chatto</> : `${message.senderName || "แอดมิน"} · ผู้ดูแล`}</span>}
               <p>{message.content}</p><time dateTime={message.timestamp}>{thaiTime(message.timestamp)}</time>{message.deliveryStatus && <small>{deliveryLabels[message.deliveryStatus] ?? "ไม่ทราบสถานะการส่ง"}</small>}
             </div>
           </div>)}

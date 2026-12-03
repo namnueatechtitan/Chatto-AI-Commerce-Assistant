@@ -1,5 +1,5 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link2, LockKeyhole, Send, Smile } from "lucide-react";
 import { useConversationActions } from "../../hooks/use-conversation-management";
 import styles from "./conversations.module.css";
@@ -11,16 +11,27 @@ export function HumanMessageComposer({ merchantId, conversationId, canSend, draf
   const localRequestId = useRef<string | null>(null);
   const requestId = requestIdRef ?? localRequestId;
   const actions = useConversationActions(merchantId, conversationId);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const restoreFocus = useRef(false);
+  useEffect(() => {
+    if (actions.pending || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    const input = textarea.current;
+    if (canSend && input && (document.activeElement === document.body || input.form?.contains(document.activeElement))) {
+      input.focus({ preventScroll: true });
+    }
+  }, [actions.pending, canSend]);
   async function send() {
     if (!canSend || !draft.trim() || actions.pending) return;
     requestId.current ??= crypto.randomUUID();
+    restoreFocus.current = true;
     const result = await actions.change<{ deliveryStatus: string }>("send", { content: draft.trim(), requestId: requestId.current });
     if (result?.deliveryStatus === "delivered") { setDraft(""); requestId.current = null; setFeedback("LINE รับข้อความแล้ว"); }
     else if (result) setFeedback(result.deliveryStatus === "rejected" ? "LINE ปฏิเสธข้อความ ข้อความยังไม่ถูกส่ง" : "ยังยืนยันการส่งไม่ได้ ตรวจสอบสถานะในประวัติก่อนส่งใหม่");
   }
   return <form className={styles.composer} aria-busy={actions.pending} onSubmit={event => { event.preventDefault(); void send(); }}>
     <label className={styles.composerLabel}><LockKeyhole size={15} aria-hidden="true" />{canSend ? "ข้อความถึงลูกค้า · Shift+Enter ขึ้นบรรทัดใหม่" : "รับช่วงต่อก่อน เพื่อพิมพ์ตอบลูกค้า"}
-      <textarea aria-label="ข้อความถึงลูกค้า" maxLength={5000} rows={2} value={draft} disabled={!canSend || actions.pending}
+      <textarea ref={textarea} aria-label="ข้อความถึงลูกค้า" maxLength={5000} rows={2} value={draft} disabled={!canSend || actions.pending}
         placeholder={canSend ? "พิมพ์ข้อความตอบลูกค้า..." : "รับช่วงต่อก่อน เพื่อพิมพ์ตอบลูกค้า"}
         onChange={event => { setDraft(event.target.value); requestId.current = null; setFeedback(null); }}
         onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />

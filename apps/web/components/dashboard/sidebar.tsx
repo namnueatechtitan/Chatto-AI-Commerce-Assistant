@@ -46,8 +46,6 @@ export function Sidebar({ selected, switching = false, className }: SidebarProps
         {owner&&link("/dashboard/settings", "ตั้งค่า AI", Bot, ai)}
         {owner&&ai && <div className={styles.children} aria-label="การตั้งค่าและความรู้ AI">
           {child("/dashboard/settings", "การตอบอัตโนมัติ")}
-          {child("/onboarding/context", "บริบทและกฎของ AI")}
-          {child("/dashboard/faq", "FAQ / Knowledge")}
         </div>}
       </section>
       <section aria-labelledby={`${sectionId}-store`}>

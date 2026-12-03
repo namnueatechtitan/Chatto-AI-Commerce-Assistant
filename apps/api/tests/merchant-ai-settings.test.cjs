@@ -14,6 +14,7 @@ function fixture(){
  const clean=data=>Object.fromEntries(Object.entries(data).filter(([,value])=>value!==undefined));
  const tx={
   $executeRaw:async()=>1,
+  merchant:{findUniqueOrThrow:async()=>({aiPolicyRevision:1n})},
   merchantUser:{findUnique:async({where})=>{
    const {merchantId,userId}=where.merchantId_userId;
    return ((merchantId===a&&userId===ua)||(merchantId===b&&userId===ub))?{status:active?'ACTIVE':'INACTIVE',role:{name:role},merchant:{status:'TRIAL'}}:null;

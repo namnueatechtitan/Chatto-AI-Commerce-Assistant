@@ -1,4 +1,4 @@
-import { LocalQaResponseSchema, type LocalQaResponse, type MerchantChatRequest } from "@chatto/shared/ai-contract";
+import { LocalQaResponseSchema, type LocalQaResponse, type LocalQaRequest } from "@chatto/shared/ai-contract";
 import { operationControl, type RequestBudget } from "../../request-budget";
 import type { VectorDocumentForAi } from "../../types/ai-contract.types";
 import { GuardrailService, safeHandoverReply } from "../guardrails";
@@ -8,6 +8,7 @@ import { BackendCallbackError, type HttpKnowledgeBackend } from "./backend";
 import { bindClaims, snapshotDocuments, sqlEvidence, type QaEvidence } from "./evidence";
 import { LocalEmbeddings } from "./local-embeddings";
 import { parsePlan, parseSelection, plannerInstruction, plannerSchema, selectorInstruction, selectorSchema } from "./planner";
+import { styleVerifiedReply } from "./personality";
 
 type KnowledgeBackend = Pick<HttpKnowledgeBackend, "version" | "snapshot" | "query">;
 type Route = LocalQaResponse["route"];
@@ -31,10 +32,11 @@ export class QaEngine {
     this.embeddings = new LocalEmbeddings(ollama);
   }
 
-  async answer(request: MerchantChatRequest, backend: KnowledgeBackend, budget: RequestBudget): Promise<LocalQaResponse> {
+  async answer(request: LocalQaRequest, backend: KnowledgeBackend, budget: RequestBudget): Promise<LocalQaResponse> {
     const { policy, merchant_id: merchantId } = request;
     const message = request.message.text;
     const language = request.ai_options.language;
+    const profile=request.ai_context.merchant_settings.ai_profile;
     const history = policy.allows_history ? request.ai_context.conversation_history.slice(-8).map(row => ({
       sender: row.sender_type, content: row.content.slice(0, 500), decision: row.decision,
     })) : [];
@@ -83,10 +85,13 @@ export class QaEngine {
       }
       if (greeting.test(message.trim())) return clarify("CONTEXT_FREE_GREETING");
       if (!this.guardrails.evaluateContext(JSON.stringify(history)).allowed) return handover("UNSAFE_HISTORY");
+      if (!this.guardrails.evaluateContext(JSON.stringify(profile.rules)).allowed) return handover("UNSAFE_MERCHANT_RULES");
 
       const hours=currentOpeningQuestion.test(message)?request.ai_context.business_hours:undefined;
       if(currentOpeningQuestion.test(message)&&!hours)return handover("BUSINESS_HOURS_UNAVAILABLE");
       const prompt = { question: message, history, language, price_allowed: hasPricePermission,
+        merchant_preferences:{name:profile.assistantName,pronoun:profile.pronoun,tone:profile.tone,use_emoji:profile.useEmoji,response_length:profile.responseLength},
+        merchant_rules:profile.rules.map(rule=>rule.text),
         ...(hours?{backend_calculated_business_hours_available:true}:{}), };
       const plan = parsePlan(await generate(plannerInstruction, prompt, plannerSchema));
       route = plan.route;
@@ -143,6 +148,7 @@ export class QaEngine {
         question: message,
         history: history.filter(row => row.sender === "customer"),
         language,
+        merchant_preferences:prompt.merchant_preferences,merchant_rules:prompt.merchant_rules,
         evidence: allowedEvidence.map(item => ({ source_id: item.id, type: item.origin, title: item.title, text: item.text })),
       };
       const select = async (instruction: string) => {
@@ -163,10 +169,13 @@ export class QaEngine {
         (plan.search_query && !bound.some(claim => claim.origin === "rag"))) return handover("INSUFFICIENT_EVIDENCE");
 
       const verified = bound.map(({ source_id, quote }) => ({ source_id, quote }));
-      const reply = verified.map(claim => claim.quote).join("\n\n");
+      const facts = verified.map(claim => claim.quote).join("\n\n");
       if (!this.guardrails.evaluateOutput({
-        reply, chunks: allowedEvidence.map(item => ({ chunk_text: item.text })), requires_evidence: true,
+        reply:facts, chunks: allowedEvidence.map(item => ({ chunk_text: item.text })), requires_evidence: true,
       }).allowed) return handover("UNSAFE_OUTPUT");
+      const styled=styleVerifiedReply(verified.map(claim=>claim.quote),profile);
+      const reply=styled.length<=4500?styled:facts;
+      if(!this.guardrails.evaluateOutput({reply,chunks:[...allowedEvidence.map(item=>({chunk_text:item.text})),{chunk_text:profile.assistantName}],requires_evidence:true}).allowed)return handover("UNSAFE_OUTPUT");
       if (await backend.version(budget.signal) !== version) return handover("STALE_KNOWLEDGE");
       budget.signal.throwIfAborted();
       return response("answer", "SOURCE_SPANS_VERIFIED", reply, verified, version);
@@ -178,7 +187,7 @@ export class QaEngine {
     }
   }
 
-  private async retrieve(request: MerchantChatRequest, backend: KnowledgeBackend, version: string, query: string, budget: RequestBudget) {
+  private async retrieve(request: LocalQaRequest, backend: KnowledgeBackend, version: string, query: string, budget: RequestBudget) {
     const merchantId = request.merchant_id;
     const key = JSON.stringify([version, request.policy.identity, request.policy.revision]);
     const cached = this.snapshotCache.get(merchantId);

@@ -45,7 +45,8 @@ export class StoreInformationService {
     return { shopName: input.shopName, businessCategory: input.businessCategory, operatingHours: input.operatingHours,
       description: input.description || null, phone: input.phone || null, email: input.email || null, address: input.address || null };
   }
-  private async saveFaqs(tx: Prisma.TransactionClient, merchantId: string, faqs?: FaqDto[]) {
+  // Shared FAQ writer; callers must authorize the Owner in the same transaction.
+  async saveFaqs(tx: Prisma.TransactionClient, merchantId: string, faqs?: FaqDto[]) {
     if (faqs === undefined) return;
     const ids = faqs.flatMap((faq) => faq.id ? [faq.id] : []);
     if (new Set(ids).size !== ids.length) throw new BadRequestException("Duplicate FAQ IDs");

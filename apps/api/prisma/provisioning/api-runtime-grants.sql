@@ -56,4 +56,6 @@ GRANT SELECT, INSERT, UPDATE ON staff_invitations TO chatto_api_runtime;
 GRANT UPDATE (status,role_id) ON merchant_users TO chatto_api_runtime;
 GRANT SELECT ON permissions, role_permissions TO chatto_api_runtime;
 GRANT UPDATE (google_verified_email, google_picture_url) ON users TO chatto_api_runtime;
+GRANT SELECT, INSERT, UPDATE ON ai_playground_sessions TO chatto_api_runtime;
+GRANT UPDATE (expires_at) ON auth_sessions TO chatto_api_runtime;
 COMMIT;

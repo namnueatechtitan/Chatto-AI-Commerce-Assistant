@@ -3,7 +3,7 @@ import type { Request } from "express";
 import { AuthSessionService, SESSION_COOKIE } from "../../auth/auth-session.service";
 import { readCookie, requireWebOrigin } from "../../auth/auth-http";
 export type AiSettingsRequest = Request & { aiSettingsUserId: string };
-const fields = ["assistantName", "pronoun", "tone", "language", "useEmoji", "responseLength", "capabilities", "rules", "fallbackBehavior"];
+const fields = ["assistantName", "pronoun", "tone", "language", "useEmoji", "responseLength", "capabilities", "rules", "fallbackBehavior", "policyRevision"];
 const capabilityFields = ["recommendProducts", "checkStock", "compareProducts", "answerFaq", "showPrices", "rememberCustomerInterest", "showPromotions", "recommendRelatedProducts"];
 function keysAllowed(value: unknown, allowed: string[]) {
   if (value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).some(key => !allowed.includes(key)))
@@ -21,7 +21,9 @@ export class MerchantAiSettingsGuard implements CanActivate {
       requireWebOrigin(request);
       // Inspect before the global whitelist strips unknown fields. Client tenant
       // and user IDs are rejected, never used as authorization authority.
-      keysAllowed(request.body, fields);
+      const faq=request.path.endsWith("/faqs");
+      keysAllowed(request.body, faq?["faqs","knowledgeRevision"]:fields);
+      if(faq&&Array.isArray(request.body?.faqs))for(const entry of request.body.faqs)keysAllowed(entry,["id","question","answer"]);
       keysAllowed(request.body?.capabilities, capabilityFields);
       if (Array.isArray(request.body?.rules)) for (const rule of request.body.rules) keysAllowed(rule, ["id", "text"]);
     }

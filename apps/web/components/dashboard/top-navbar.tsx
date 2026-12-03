@@ -24,7 +24,7 @@ export function TopNavbar({ user, selected, onMenu, menuOpen, menuButtonRef }: {
   const conversationPage = pathname === "/dashboard/conversations";
   return <header className={styles.navbar}>
     <button ref={menuButtonRef} className={styles.iconButton} aria-label="เปิดเมนูร้านค้า" aria-expanded={menuOpen} onClick={onMenu}><Menu size={24} /></button>
-    <h1 className={styles.pageTitle}>{conversationPage ? <><Link href={`/dashboard/conversations${selected ? `?merchantId=${selected.merchant.id}` : ""}`}>แชททั้งหมด</Link>{params.get("tab") === "issues" && " ‹ ปัญหาที่ลูกค้าแจ้งเข้ามา"}</> : pathname.startsWith("/dashboard/store") ? "จัดการร้านค้า" : "หน้ารวม"}</h1>
+    <h1 className={styles.pageTitle}>{conversationPage ? <><Link href={`/dashboard/conversations${selected ? `?merchantId=${selected.merchant.id}` : ""}`}>แชททั้งหมด</Link>{params.get("tab") === "issues" && " ‹ ปัญหาที่ลูกค้าแจ้งเข้ามา"}</> : pathname.startsWith("/dashboard/store") ? "จัดการร้านค้า" : pathname.startsWith("/dashboard/settings") ? "ตั้งค่า AI" : "หน้ารวม"}</h1>
     <div className={styles.navRight}>
       <AiRuntimeStatus enabled={readiness?.aiEnabled} loading={loading} error={error} />
       <details className={styles.notifications}><summary aria-label="Open notifications" className={styles.iconButton}><Bell size={22} /></summary><div className={styles.popover}>ยังไม่มีระบบแจ้งเตือน</div></details>

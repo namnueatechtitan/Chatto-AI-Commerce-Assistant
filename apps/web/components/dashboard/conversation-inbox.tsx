@@ -10,6 +10,7 @@ import styles from "./merchant-dashboard.module.css";
 import { useConversationActions, useManagedConversation } from "../../hooks/use-conversation-management";
 import { HumanMessageComposer } from "../conversations/human-message-composer";
 import { ConversationControl } from "../conversations/conversation-control";
+import { ChattoAIAvatar } from "../ai/chatto-ai-avatar";
 
 function ownership(status: string): ConversationOwnership | undefined {
   return status === "AI_ACTIVE" ? "AI" : status === "HANDOVER_REQUESTED" ? "WAITING_HANDOVER" : status === "HUMAN_ACTIVE" ? "HUMAN" : undefined;
@@ -63,7 +64,7 @@ function HistoryPanel({ merchantId, room, merchantName, onBack }: {
           {!history.messages.length && <p className={styles.dateLabel}>ยังไม่มีข้อความที่บันทึกไว้</p>}
           {history.messages.map(message => <div data-message-id={message.id} data-sender={message.senderType}
             className={message.senderType === "CUSTOMER" ? styles.inbound : message.senderType === "SYSTEM" ? styles.systemMessage : styles.outbound} key={message.id}>
-            <span>{message.senderType === "CUSTOMER" ? customer.displayName : message.senderType === "AI" ? "AI" : message.senderType === "MERCHANT" ? `${message.senderName || merchantName} · แอดมิน` : "ระบบ"}</span>
+            <span style={message.senderType==="AI"?{display:"inline-flex",alignItems:"center",gap:6}:undefined}>{message.senderType === "CUSTOMER" ? customer.displayName : message.senderType === "AI" ? <><ChattoAIAvatar size={28}/>Chatto</> : message.senderType === "MERCHANT" ? `${message.senderName || merchantName} · แอดมิน` : "ระบบ"}</span>
             <p>{message.content}</p>
             <time dateTime={message.timestamp}>{timestamp(message.timestamp)}</time>
             {message.deliveryStatus && <small className={styles.deliveryStatus} data-delivery={message.deliveryStatus}>{deliveryLabels[message.deliveryStatus] ?? message.deliveryStatus}</small>}

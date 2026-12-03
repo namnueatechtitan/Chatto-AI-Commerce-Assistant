@@ -18,7 +18,8 @@
     "test:sidebar:ui": "node tests/sidebar-ui.cjs",
     "test:owner-report:ui": "node tests/owner-report-ui.cjs",
     "test:conversations:ui": "node tests/conversation-management-ui.cjs",
-    "test:store-management:ui": "node tests/store-management-ui.cjs"
+    "test:store-management:ui": "node tests/store-management-ui.cjs",
+    "test:ai-settings:ui": "node tests/ai-settings-playground-ui.cjs"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.81.5",

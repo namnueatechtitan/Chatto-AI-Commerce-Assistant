@@ -1,5 +1,5 @@
 import express, { type ErrorRequestHandler, type Request, type Response } from "express";
-import { ChatRequestSchema, ErrorSchema, TransportHeadersSchema, CONTRACT_VERSION, MAX_BODY_BYTES, type ContractError } from "@chatto/shared/ai-contract";
+import { ChatRequestSchema, PlaygroundChatRequestSchema, ErrorSchema, TransportHeadersSchema, CONTRACT_VERSION, MAX_BODY_BYTES, type ContractError } from "@chatto/shared/ai-contract";
 import { hasValidServiceToken } from "./service-auth";
 import { productionServiceCredentialsValid } from "./service-token-policy";
 import { assertLocalOnlyConfiguration, localRuntimeEnabled } from "./modules/llm";
@@ -59,7 +59,7 @@ export function createApp(): express.Express {
     if (typeof raw !== "object" || raw === null || !("schema_version" in raw) || raw.schema_version !== CONTRACT_VERSION) {
       fail(response, 400, "CONTRACT_UNSUPPORTED"); return;
     }
-    const parsed = ChatRequestSchema.safeParse(raw);
+    const parsed = request.path==="/local/playground" ? PlaygroundChatRequestSchema.safeParse(raw) : ChatRequestSchema.safeParse(raw);
     if (!parsed.success) { fail(response, 400, "INVALID_REQUEST"); return; }
     const headers = TransportHeadersSchema.safeParse(Object.fromEntries([
       "x-request-id", "x-merchant-id", "x-ai-execution-id", "x-ai-execution-capability", "x-ai-owner-fence", "x-ai-worker-id",
@@ -70,16 +70,16 @@ export function createApp(): express.Express {
       h["x-ai-execution-id"] !== input.execution.id || h["x-ai-owner-fence"] !== owner.owner_fence || h["x-ai-worker-id"] !== owner.worker_id) {
       fail(response, 403, "SCOPE_FORBIDDEN"); return;
     }
-    if (request.path !== "/local/chat" || !engine || input.response_class !== "merchant_qa" ||
+    if (!["/local/chat","/local/playground"].includes(request.path) || !engine || input.response_class !== "merchant_qa" ||
       !process.env.INTERNAL_SERVICE_TOKEN?.trim()) {
       fail(response, 503, "DEPENDENCY_UNAVAILABLE"); return;
     }
-    const budget = new RequestBudget(input.execution.deadline_at_ms, 30000);
+    const budget = new RequestBudget(input.execution.deadline_at_ms, input.purpose==="ai_playground"?45000:30000);
     let release: (() => void) | undefined;
     const disconnected = () => { if (!response.writableEnded) budget.cancel(); };
     response.once("close", disconnected);
     try {
-      release = await admission.acquire(budget.signal);
+      release = await admission.acquire(budget.signal,input.purpose!=="ai_playground");
       budget.signal.throwIfAborted();
       const backend = new HttpKnowledgeBackend(input, h);
       await backend.authorize(budget.signal);
@@ -95,7 +95,7 @@ export function createApp(): express.Express {
       release?.();
     }
   };
-  app.post(["/local/chat", "/mcp/chat", "/ai/chat", "/mock-reply"], chat);
+  app.post(["/local/chat", "/local/playground", "/mcp/chat", "/ai/chat", "/mock-reply"], chat);
   app.use((_request, response) => fail(response, 503, "DEPENDENCY_UNAVAILABLE"));
   const errors: ErrorRequestHandler = (_error, _request, response, _next) => {
     fail(response, 400, "INVALID_REQUEST");

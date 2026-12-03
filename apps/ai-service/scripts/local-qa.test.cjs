@@ -181,7 +181,8 @@ test("strict local QA endpoint runs SQL, RAG, and hybrid with tenant-bound knowl
       const second = await chat(id(2), "ราคา Nova และค่าจัดส่ง");
       assert.equal(first.decision, "answer");
       assert.equal(first.route, "rag");
-      assert.equal(first.reply.text, tenants.get(id(1)).faq);
+      assert.equal(first.reply.text.split("\n").slice(1).join("\n"), tenants.get(id(1)).faq);
+      assert.equal(first.evidence[0].quote, tenants.get(id(1)).faq);
       assert.equal(second.route, "hybrid");
       assert.equal(second.decision, "answer");
       assert.match(second.reply.text, /285 THB/);
@@ -212,7 +213,9 @@ test("strict local QA endpoint runs SQL, RAG, and hybrid with tenant-bound knowl
       const state = tenants.get(id(1));
       state.version = "2";
       state.faq = "ค่าจัดส่งฟรีเฉพาะวันจันทร์";
-      assert.equal((await chat(id(1), "ค่าจัดส่ง")).reply.text, state.faq);
+      const latest=await chat(id(1), "ค่าจัดส่ง");
+      assert.equal(latest.reply.text.split("\n").slice(1).join("\n"), state.faq);
+      assert.equal(latest.evidence[0].quote,state.faq);
       assert.equal(snapshots.get(id(1)), 2);
       changeDuringSelection = state;
       const changed = await chat(id(1), "ค่าจัดส่ง");

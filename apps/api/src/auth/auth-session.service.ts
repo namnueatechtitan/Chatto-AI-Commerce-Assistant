@@ -19,11 +19,9 @@ export class AuthSessionService {
   async create(userId: string, previousToken?: string): Promise<string> {
     const token = randomBytes(32).toString("base64url");
     await this.prisma.$transaction([
+      ...(previousToken ? [this.prisma.authSession.updateMany({where:{tokenHash:hashToken(previousToken)},data:{expiresAt:new Date(0)}})] : []),
       this.prisma.authSession.deleteMany({
-        where: { OR: [
-          { expiresAt: { lte: new Date() } },
-          ...(previousToken ? [{ tokenHash: hashToken(previousToken) }] : []),
-        ] },
+        where: { expiresAt:{lte:new Date()},aiExecutions:{none:{}},playgroundSessions:{none:{}} },
       }),
       this.prisma.authSession.create({ data: {
         tokenHash: hashToken(token), userId,
@@ -46,6 +44,7 @@ export class AuthSessionService {
   }
 
   async revoke(token?: string): Promise<void> {
-    if (token) await this.prisma.authSession.deleteMany({ where: { tokenHash: hashToken(token) } });
+    // Preserve execution audit FKs while immediately invalidating live authority.
+    if (token) await this.prisma.authSession.updateMany({ where: { tokenHash: hashToken(token) },data:{expiresAt:new Date(0)} });
   }
 }

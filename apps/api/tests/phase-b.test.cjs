@@ -42,14 +42,20 @@ for (const [name, entry] of [
   ['AI', path.resolve(__dirname, '../../ai-service/dist/index.js')],
 ]) test(name + ' production bootstrap refuses unsafe configuration before serving', () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'chatto-b-startup-'));
-  const code = "const reject=e=>{if(e?.message==='Production service authentication configuration is unsafe'){console.log('REJECTED');process.exit(0);}process.exit(2);};process.on('unhandledRejection',reject);try{require(" +
-    JSON.stringify(entry) + ");}catch(e){reject(e);}setTimeout(()=>process.exit(3),1500);";
+  // AI index deliberately catches startup errors, emits one sanitized line and sets exitCode=1.
+  // API AppModule still propagates the validation exception. Test each existing contract.
+  const code = name === 'AI'
+    ? "try{require(" + JSON.stringify(entry) + ");if(process.exitCode===1)process.exit(1);}catch{process.exit(2);}setTimeout(()=>process.exit(3),1500);"
+    : "const reject=e=>{if(e?.message==='Production service authentication configuration is unsafe'){console.log('REJECTED');process.exit(0);}process.exit(2);};process.on('unhandledRejection',reject);try{require(" +
+      JSON.stringify(entry) + ");}catch(e){reject(e);}setTimeout(()=>process.exit(3),1500);";
   try {
     // Cold Nest dependency loading on Windows can exceed four seconds.
     const result = spawnSync(process.execPath, ['-e', code], { cwd: temporary, windowsHide: true, encoding: 'utf8', timeout: 20000,
       env: { ...process.env, NODE_ENV: 'production', AI_SERVICE_TOKEN: '', INTERNAL_SERVICE_TOKEN: '',
         DATABASE_URL: 'postgresql://synthetic:synthetic@127.0.0.1:1/never_connect', AI_SERVICE_PORT: '0' } });
-    assert.equal(result.status, 0); assert.equal(result.stdout.trim(), 'REJECTED');
+    assert.equal(result.status, name === 'AI' ? 1 : 0);
+    assert.equal(result.stdout.trim(), name === 'AI' ? '' : 'REJECTED');
+    if (name === 'AI') assert.equal(result.stderr.trim(), 'AI boundary configuration is invalid.');
   } finally {
     assert.equal(path.dirname(temporary), path.resolve(os.tmpdir())); assert.ok(path.basename(temporary).startsWith('chatto-b-startup-'));
     fs.rmSync(temporary, { recursive: true, force: true });

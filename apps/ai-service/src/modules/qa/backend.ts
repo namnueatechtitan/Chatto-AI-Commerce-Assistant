@@ -15,6 +15,7 @@ import {
 } from "@chatto/shared/ai-contract";
 import { readBoundedJson } from "../../bounded-json";
 import { configuredServiceToken } from "../../service-auth";
+import { traceContent, traceEvent } from "@chatto/shared/ai-trace";
 
 export class BackendCallbackError extends Error {
   constructor(readonly status: number, readonly code?: string) { super("BACKEND_CALLBACK_FAILED"); }
@@ -40,6 +41,7 @@ export class HttpKnowledgeBackend {
   async version(signal: AbortSignal): Promise<string> {
     const response = LocalQaVersionSchema.parse(await this.callback("version", {}, signal));
     this.assertMerchant(response.merchant_id);
+    traceEvent("knowledge_version", () => ({ version: response.version, provenance: "MerchantKnowledgeRevision via authenticated callback" }));
     return response.version;
   }
 
@@ -54,6 +56,9 @@ export class HttpKnowledgeBackend {
       response.knowledge_base.knowledge_base.some(document => document.merchant_id !== response.merchant_id)) {
       throw new Error("STALE_OR_MISMATCHED_KNOWLEDGE");
     }
+    traceEvent("knowledge_snapshot", () => ({ version, provenance: "LocalKnowledgeService: active merchant products / FAQ / store_profile",
+      product_count: response.products.products.length, knowledge_count: response.knowledge_base.knowledge_base.length,
+      snapshot: traceContent("retrieval", () => response) }));
     return response;
   }
 
@@ -62,6 +67,9 @@ export class HttpKnowledgeBackend {
       LocalQaQueryRequestSchema.parse({ sql, version }), signal));
     this.assertMerchant(response.merchant_id);
     if (response.version !== version) throw new Error("STALE_KNOWLEDGE");
+    traceEvent("readonly_query_result", () => ({ version, tenant_filter: this.request.merchant_id,
+      sql: traceContent("context", () => sql), result: traceContent("retrieval", () => response),
+      provenance: "ReadonlyQueryService + compileReadonlyQuery + tenant-bound projection" }));
     return response;
   }
 

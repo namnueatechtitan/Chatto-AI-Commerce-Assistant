@@ -2,6 +2,8 @@ const assert = require("node:assert/strict");
 const { randomBytes, randomUUID } = require("node:crypto");
 const { once } = require("node:events");
 const { test } = require("node:test");
+const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
+const { withAiTrace, readAiTrace } = require("@chatto/shared/ai-trace");
 const { LocalQaResponseSchema, requestDigest } = require("@chatto/shared/ai-contract");
 const { id, merchantRequest } = require("../../../packages/shared/scripts/ai-contract.test.cjs");
 const { createApp } = require("../dist/app");
@@ -45,6 +47,8 @@ test("admission queues four requests and frees a cancelled waiting slot", async 
 test("strict local QA endpoint runs SQL, RAG, and hybrid with tenant-bound knowledge and evidence", async t => {
   const originalEnv = process.env;
   const originalFetch = global.fetch;
+  const traceDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "chatto-qa-wire-trace-"));
+  t.after(() => fs.rmSync(traceDirectory, { recursive: true, force: true }));
   process.env = {
     ...Object.fromEntries(Object.entries(originalEnv).filter(([key]) => /^(PATH|SystemRoot|TEMP|TMP)$/i.test(key))),
     AI_RUNTIME_ENABLED: "true",
@@ -52,6 +56,9 @@ test("strict local QA endpoint runs SQL, RAG, and hybrid with tenant-bound knowl
     AI_EMBEDDING_PROVIDER: "ollama",
     AI_SERVICE_TOKEN: "local-qa-api-service",
     INTERNAL_SERVICE_TOKEN: "local-qa-internal-service",
+    AI_TRACE_ENABLED: "true", AI_TRACE_LEVEL: "full", AI_TRACE_ENVIRONMENT: "test",
+    AI_TRACE_FILE_ENABLED: "true", AI_TRACE_TERMINAL_ENABLED: "false", AI_TRACE_SYNTHETIC_DATA: "true",
+    AI_TRACE_DIRECTORY: traceDirectory,
   };
   const tenants = new Map([
     [id(1), { price: 100, faq: "ค่าจัดส่งฟรีสำหรับทุกคำสั่งซื้อ", version: "1", document: id(101) }],
@@ -59,6 +66,7 @@ test("strict local QA endpoint runs SQL, RAG, and hybrid with tenant-bound knowl
   ]);
   const snapshots = new Map();
   let modelCalls = 0;
+  const modelPayloads = [];
   let wrongEvidence = false;
   let changeDuringSelection;
   let modelsAvailable = true;
@@ -109,6 +117,7 @@ test("strict local QA endpoint runs SQL, RAG, and hybrid with tenant-bound knowl
     }
     assert.equal(parsed.pathname, "/api/chat");
     assert.equal(body.model, "qwen3.5:9b");
+    modelPayloads.push(structuredClone(body));
     modelCalls++;
     const input = JSON.parse(body.messages[1].content);
     if (!input.evidence && pausePlanner) {
@@ -133,6 +142,7 @@ test("strict local QA endpoint runs SQL, RAG, and hybrid with tenant-bound knowl
     await once(server, "listening");
     async function chat(merchant, message, capability = currentCapability) {
       const r = requestFor(merchant, message);
+      return withAiTrace({ traceId: r.request_id, merchantId: merchant }, "api", async () => {
       const response = await originalFetch(`http://127.0.0.1:${server.address().port}/local/chat`, {
         method: "POST", body: JSON.stringify(r),
         headers: {
@@ -148,6 +158,7 @@ test("strict local QA endpoint runs SQL, RAG, and hybrid with tenant-bound knowl
       });
       const body = await response.json();
       return response.ok ? LocalQaResponseSchema.parse(body) : { status: response.status, ...body };
+      });
     }
 
     await t.test("authenticated readiness requires both local model tags", async () => {
@@ -168,12 +179,18 @@ test("strict local QA endpoint runs SQL, RAG, and hybrid with tenant-bound knowl
     });
 
     await t.test("catalog price comes from scoped SQL with its currency", async () => {
+      const start = modelPayloads.length;
       const result = await chat(id(1), "ราคา Nova");
       assert.equal(result.decision, "answer");
       assert.equal(result.route, "sql");
       assert.equal(result.knowledge_version, "1");
       assert.match(result.reply.text, /100 THB/);
       assert.equal(snapshots.size, 0);
+      const recorded = readAiTrace(traceDirectory, id(1), result.request_id).events.filter(event => event.stage === "llm_request");
+      assert.equal(recorded.length, 2, "both planner and selector must be traced");
+      assert.deepEqual(recorded.map(event => event.data.payload), modelPayloads.slice(start), "trace payload must equal actual fetch body");
+      assert.deepEqual(recorded.map(event => event.data.kind), ["query_planner", "evidence_selector"]);
+      assert.notEqual(recorded[0].data.call_id, recorded[1].data.call_id);
     });
 
     await t.test("exact Thai prose and live SQL stay isolated when tenants share a version", async () => {
@@ -181,6 +198,9 @@ test("strict local QA endpoint runs SQL, RAG, and hybrid with tenant-bound knowl
       const second = await chat(id(2), "ราคา Nova และค่าจัดส่ง");
       assert.equal(first.decision, "answer");
       assert.equal(first.route, "rag");
+      const retrieval = readAiTrace(traceDirectory, id(1), first.request_id).events.find(event => event.stage === "retrieval" && event.data.method === "hybrid");
+      assert.ok(retrieval.data.results.some(chunk => chunk.chunk_text === tenants.get(id(1)).faq));
+      assert.equal(retrieval.data.applied_filters.merchant_id, id(1));
       assert.equal(first.reply.text.split("\n").slice(1).join("\n"), tenants.get(id(1)).faq);
       assert.equal(first.evidence[0].quote, tenants.get(id(1)).faq);
       assert.equal(second.route, "hybrid");

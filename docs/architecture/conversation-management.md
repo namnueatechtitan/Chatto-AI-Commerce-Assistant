@@ -42,7 +42,7 @@ Takeover follows existing merchant LINE advisory lock order, membership/role/use
 
 Takeover revokes pending AI authorizations and suppresses accepted reserved executions/messages; existing delivery checks remain. An old authorization cannot become usable if a later interaction reopens the room. Locks serialize against already-running provider sends; they cannot recall messages LINE has already accepted.
 
-Resolution changes IN_PROGRESS to RESOLVED. The room becomes RESOLVED only after all its active cases finish. Resolution does not immediately return control to AI. Existing ingest reopens RESOLVED/CLOSED as AI_ACTIVE on the next customer input. No new force-return endpoint or escalation policy exists.
+Resolution changes only the ticket from IN_PROGRESS to RESOLVED, leaving conversation handling and control revision unchanged. Owner or the ticket assignee with chat.manage can resolve it, including while AI handles new messages. The confirmed return-to-ai action independently permits any authorized Owner/Staff, preserves unresolved tickets and waits for new customer input. Existing ingest still reopens legacy RESOLVED/CLOSED rooms on the next customer input. See [current bidirectional control](bidirectional-handover.md).
 
 ## Human delivery
 

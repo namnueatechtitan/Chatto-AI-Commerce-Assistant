@@ -9,6 +9,7 @@ import { bindClaims, snapshotDocuments, sqlEvidence, type QaEvidence } from "./e
 import { LocalEmbeddings } from "./local-embeddings";
 import { parsePlan, parseSelection, plannerInstruction, plannerSchema, selectorInstruction, selectorSchema } from "./planner";
 import { styleVerifiedReply } from "./personality";
+import { traceContent, traceError, traceEvent } from "@chatto/shared/ai-trace";
 
 type KnowledgeBackend = Pick<HttpKnowledgeBackend, "version" | "snapshot" | "query">;
 type Route = LocalQaResponse["route"];
@@ -40,6 +41,16 @@ export class QaEngine {
     const history = policy.allows_history ? request.ai_context.conversation_history.slice(-8).map(row => ({
       sender: row.sender_type, content: row.content.slice(0, 500), decision: row.decision,
     })) : [];
+    traceEvent("context_assembly", () => ({ provenance: { merchant_settings: "LocalAiAuthorityService + MerchantAiSettingsService",
+      history: "LocalAiAuthorityService.history (database), then QaEngine last 8 / 500 chars", policy: "AiPolicyResolver" },
+      context: traceContent("context", () => ({ merchant_information: request.ai_context.merchant_settings,
+        policies: policy, customer_message: message, history_selected: history,
+        history_before_engine: request.ai_context.conversation_history })),
+      history_input_count: request.ai_context.conversation_history.length, history_selected_count: history.length,
+      history_allowed: policy.allows_history, history_limit: 8, history_message_char_limit: 500,
+      history_truncated: request.ai_context.conversation_history.length > history.length ||
+        request.ai_context.conversation_history.slice(-8).some(row => row.content.length > 500),
+      user_message_characters: message.length, estimated_tokens: null }));
     const hasPricePermission = !policy.disabled_capabilities.includes("showPrices");
     const hasPromotionPermission = !policy.disabled_capabilities.includes("showPromotions");
     let route: Route = "clarify";
@@ -47,11 +58,12 @@ export class QaEngine {
     const generate = (system: string, input: object, schema: Record<string, unknown>) => {
       budget.signal.throwIfAborted();
       if (++calls > maxGenerationCalls) throw new InvalidModelResponse();
-      return this.ollama.generateJson(system, input, schema, budget.signal);
+      const kind = "evidence" in input ? "evidence_selector" : calls === 1 ? "query_planner" : "sql_repair";
+      return this.ollama.generateJson(system, input, schema, budget.signal, { call_number: calls, kind });
     };
     const response = (decision: Decision, reason: string, text: string, evidence: Evidence = [], version: string | null = null) => {
       const confidence = decision === "answer" ? 1 : 0;
-      return LocalQaResponseSchema.parse({
+      const result = LocalQaResponseSchema.parse({
         schema_version: "chatto.local.qa.v1",
         request_id: request.request_id,
         execution_id: request.execution.id,
@@ -65,6 +77,10 @@ export class QaEngine {
         generation: { provider: "ollama", model: chatModel, latency_ms: budget.elapsedMs(), fallback_used: decision !== "answer" },
         evidence,
       });
+      traceEvent("response_validation", () => ({ decision, route, reason_code: reason,
+        confidence, confidence_semantics: "binary_acceptance_gate_not_probability", model_calls: calls,
+        final_validated_response: traceContent("context", () => result), latency_ms: budget.elapsedMs() }));
+      return result;
     };
     const handover = (reason: string, blocked = false) => response("handover", reason, safeHandoverReply(language, blocked));
     const clarify = (reason: string) => {
@@ -77,6 +93,7 @@ export class QaEngine {
 
     try {
       const guard = this.guardrails.evaluate(message);
+      traceEvent("input_validation", () => ({ guardrail: guard }));
       if (!guard.allowed || guard.requires_handover) return handover(guard.reasons[0] ?? "UNSAFE_INPUT", !guard.allowed);
       if (message.length > 2500) return handover("QUESTION_CAPACITY_EXCEEDED");
       if (policy.denied || request.ai_context.policy_denied || inventoryQuestion.test(message) ||
@@ -84,8 +101,12 @@ export class QaEngine {
         return handover("MERCHANT_POLICY_DENIED");
       }
       if (greeting.test(message.trim())) return clarify("CONTEXT_FREE_GREETING");
-      if (!this.guardrails.evaluateContext(JSON.stringify(history)).allowed) return handover("UNSAFE_HISTORY");
-      if (!this.guardrails.evaluateContext(JSON.stringify(profile.rules)).allowed) return handover("UNSAFE_MERCHANT_RULES");
+      const historyGuard = this.guardrails.evaluateContext(JSON.stringify(history));
+      traceEvent("history_validation", () => ({ guardrail: historyGuard }));
+      if (!historyGuard.allowed) return handover("UNSAFE_HISTORY");
+      const rulesGuard = this.guardrails.evaluateContext(JSON.stringify(profile.rules));
+      traceEvent("rules_validation", () => ({ guardrail: rulesGuard }));
+      if (!rulesGuard.allowed) return handover("UNSAFE_MERCHANT_RULES");
 
       const hours=currentOpeningQuestion.test(message)?request.ai_context.business_hours:undefined;
       if(currentOpeningQuestion.test(message)&&!hours)return handover("BUSINESS_HOURS_UNAVAILABLE");
@@ -95,6 +116,10 @@ export class QaEngine {
         ...(hours?{backend_calculated_business_hours_available:true}:{}), };
       const plan = parsePlan(await generate(plannerInstruction, prompt, plannerSchema));
       route = plan.route;
+      traceEvent("query_routing", () => ({ original_query: traceContent("context", () => message),
+        selected_route: route, plan: traceContent("context", () => plan),
+        reason: "validated_planner_output", detected_intent: null,
+        supported_routes: ["rag", "sql", "hybrid", "clarify"], provenance: "parsePlan(Ollama planner JSON)" }));
       if (route === "clarify") return clarify("AMBIGUOUS_QUESTION");
       if (!policy.allowed_operations.includes("knowledge.version") ||
         (plan.sql && (!policy.allowed_operations.includes("knowledge.query") || !policy.allows_product_evidence)) ||
@@ -114,6 +139,7 @@ export class QaEngine {
           const repair = parsePlan(await generate(
             `${plannerInstruction}\nThe backend rejected the previous SQL. Return a corrected query with route sql.`,
             { ...prompt, rejected_sql: plan.sql }, plannerSchema));
+          traceEvent("sql_repair", () => ({ plan: traceContent("context", () => repair), reason: "backend_rejected_readonly_query" }));
           if (repair.route !== "sql" || !repair.sql) return handover("INVALID_READONLY_QUERY");
           result = await backend.query(repair.sql, version, budget.signal);
         }
@@ -133,6 +159,8 @@ export class QaEngine {
           text: chunk.chunk_text,
         })));
         if(hours&&policy.allows_knowledge_evidence){
+          traceEvent("context_replaced", () => ({ reason: "backend_calculated_business_hours",
+            discarded: traceContent("retrieval", () => evidence), selected: traceContent("context", () => hours) }));
           // Current-state answers must copy the request-bound backend calculation.
           // The ordinary selector, quote binding, policy and revision checks still run.
           evidence.splice(0,evidence.length,{id:`store-hours:${merchantId}`,sourceId:merchantId,origin:"rag",title:"Backend calculated business hours",text:hours.text});
@@ -143,6 +171,12 @@ export class QaEngine {
         (hasPricePermission || !priceFact.test(item.text)) &&
         (hasPromotionPermission || !promotionQuestion.test(item.text)) &&
         this.guardrails.evaluateContext(`${item.title}\n${item.text}`).allowed);
+      traceEvent("evidence_context", () => ({ provenance: "SQL evidence or merchant-scoped hybrid retrieval, existing policy/guardrail filter",
+        selected: traceContent("retrieval", () => allowedEvidence),
+        excluded: traceContent("retrieval", () => evidence.filter(item => !allowedEvidence.includes(item))),
+        selected_count: allowedEvidence.length, excluded_count: evidence.length - allowedEvidence.length,
+        selected_characters: allowedEvidence.reduce((sum, item) => sum + item.text.length, 0),
+        estimated_tokens: null }));
       if (!allowedEvidence.length) return handover("NO_VERIFIED_EVIDENCE");
       const selectorInput = {
         question: message,
@@ -153,7 +187,11 @@ export class QaEngine {
       };
       const select = async (instruction: string) => {
         const selection = parseSelection(await generate(instruction, selectorInput, selectorSchema));
-        return { selection, bound: selection.answerable ? bindClaims(selection.claims, allowedEvidence) : null };
+        const bound = selection.answerable ? bindClaims(selection.claims, allowedEvidence) : null;
+        traceEvent("evidence_binding", () => ({ answerable: selection.answerable, ambiguous: selection.ambiguous,
+          grounded: Boolean(bound?.length), method: "exact_source_span_binding",
+          claims: traceContent("context", () => selection.claims), bound: traceContent("context", () => bound) }));
+        return { selection, bound };
       };
       let selected = await select(selectorInstruction).catch(error => {
         if (error instanceof InvalidModelResponse && calls < maxGenerationCalls) return null;
@@ -180,6 +218,7 @@ export class QaEngine {
       budget.signal.throwIfAborted();
       return response("answer", "SOURCE_SPANS_VERIFIED", reply, verified, version);
     } catch (error) {
+      traceError("qa_error", error);
       if (budget.signal.aborted) return handover("DEADLINE_EXCEEDED");
       if (error instanceof InvalidModelResponse) return handover("INVALID_MODEL_OUTPUT");
       if (error instanceof BackendCallbackError && error.status === 409) return handover("STALE_KNOWLEDGE");
@@ -193,6 +232,8 @@ export class QaEngine {
     const cached = this.snapshotCache.get(merchantId);
     const documents = cached?.key === key ? cached.documents
       : snapshotDocuments(await backend.snapshot(version, budget.signal), request.policy);
+    traceEvent("snapshot_cache", () => ({ cache_hit: cached?.key === key, version, document_chunks: documents.length,
+      tenant_filter: merchantId, provenance: "snapshotDocuments(HttpKnowledgeBackend.snapshot)" }));
     if (cached?.key !== key) {
       this.snapshotCache.delete(merchantId);
       this.snapshotCache.set(merchantId, { key, documents });
@@ -205,7 +246,9 @@ export class QaEngine {
     let queryEmbedding;
     let rankableDocuments = documents;
     try {
-      queryEmbedding = await this.embeddings.query(merchantId, query, embeddingBudget.signal).catch(() => undefined);
+      queryEmbedding = await this.embeddings.query(merchantId, query, embeddingBudget.signal).catch(error => {
+        traceError("query_embedding_unavailable", error); return undefined;
+      });
       if (queryEmbedding) {
         const lexicalCandidates = retrieveDocuments(query, documents, undefined, { ...options, topK: 10, mode: "bm25" });
         const priority = new Set(lexicalCandidates.map(chunk => chunk.metadata.chunkId));

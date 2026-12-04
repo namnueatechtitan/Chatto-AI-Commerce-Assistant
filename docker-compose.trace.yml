@@ -1,0 +1,31 @@
+# Opt-in LOCAL DEVELOPMENT overlay. Never use this file for a public deployment.
+# API and AI share private artifacts; web/gateway do not mount this directory.
+x-ai-trace-environment: &trace-environment
+  AI_TRACE_ENABLED: ${AI_TRACE_ENABLED:-false}
+  AI_TRACE_ENVIRONMENT: local
+  AI_TRACE_LEVEL: ${AI_TRACE_LEVEL:-summary}
+  AI_TRACE_FILE_ENABLED: ${AI_TRACE_FILE_ENABLED:-true}
+  AI_TRACE_TERMINAL_ENABLED: ${AI_TRACE_TERMINAL_ENABLED:-true}
+  AI_TRACE_DIRECTORY: /workspace/logs/ai-traces
+  AI_TRACE_INCLUDE_CONTEXT: ${AI_TRACE_INCLUDE_CONTEXT:-true}
+  AI_TRACE_INCLUDE_LLM_PAYLOAD: ${AI_TRACE_INCLUDE_LLM_PAYLOAD:-true}
+  AI_TRACE_INCLUDE_RETRIEVAL: ${AI_TRACE_INCLUDE_RETRIEVAL:-true}
+  AI_TRACE_INCLUDE_EMBEDDING_VECTOR: ${AI_TRACE_INCLUDE_EMBEDDING_VECTOR:-false}
+  AI_TRACE_SYNTHETIC_DATA: ${AI_TRACE_SYNTHETIC_DATA:-false}
+  AI_TRACE_MAX_EVENT_BYTES: ${AI_TRACE_MAX_EVENT_BYTES:-524288}
+  AI_TRACE_MAX_TRACE_BYTES: ${AI_TRACE_MAX_TRACE_BYTES:-4194304}
+  AI_TRACE_MAX_FILE_BYTES: ${AI_TRACE_MAX_FILE_BYTES:-8388608}
+  AI_TRACE_RETENTION_HOURS: ${AI_TRACE_RETENTION_HOURS:-24}
+  AI_TRACE_MAX_TRACES: ${AI_TRACE_MAX_TRACES:-200}
+
+services:
+  api:
+    environment:
+      <<: *trace-environment
+    volumes:
+      - ./logs/ai-traces:/workspace/logs/ai-traces
+  ai-service:
+    environment:
+      <<: *trace-environment
+    volumes:
+      - ./logs/ai-traces:/workspace/logs/ai-traces

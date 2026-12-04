@@ -4,6 +4,7 @@ const { createHmac, randomBytes, randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const test = require('node:test');
 const { PrismaClient } = require('@prisma/client');
+const { readAiTrace } = require('@chatto/shared/ai-trace');
 
 const adminUrl = process.env.CHATTO_LOCAL_QA_ADMIN_DATABASE_URL;
 const runtimeUrl = process.env.CHATTO_LOCAL_QA_DATABASE_URL;
@@ -17,6 +18,17 @@ function disposableDatabase(url) {
 }
 
 test('signed LINE webhooks answer with real Ollama and isolate two merchants', { skip: !adminUrl || !runtimeUrl }, async t => {
+  const traceDirectory = process.env.CHATTO_AI_TRACE_TEST_DIRECTORY;
+  const realFetch = global.fetch, wirePayloads = [];
+  if (traceDirectory) {
+    Object.assign(process.env, { AI_TRACE_ENABLED: 'true', AI_TRACE_LEVEL: 'full', AI_TRACE_ENVIRONMENT: 'test',
+      AI_TRACE_FILE_ENABLED: 'true', AI_TRACE_TERMINAL_ENABLED: 'false', AI_TRACE_SYNTHETIC_DATA: 'true', AI_TRACE_DIRECTORY: traceDirectory });
+    global.fetch = async (url, options) => {
+      if (new URL(url).pathname === '/api/chat') wirePayloads.push(JSON.parse(options.body));
+      return realFetch(url, options);
+    };
+    t.after(() => { global.fetch = realFetch; });
+  }
   const admin = disposableDatabase(adminUrl);
   const runtime = disposableDatabase(runtimeUrl);
   assert.equal(admin.host + admin.pathname, runtime.host + runtime.pathname);
@@ -40,6 +52,7 @@ test('signed LINE webhooks answer with real Ollama and isolate two merchants', {
   const { LineWebhooksModule } = require('../dist/modules/line-webhooks/line-webhooks.module');
   const { LineProviderAdapter } = require('../dist/modules/merchant-line/line-provider.adapter');
   const { CredentialCipherService } = require('../dist/security/credential-cipher.service');
+  const { scopedLineEventId } = require('../dist/modules/line-webhooks/line-webhooks.service');
   const { createApp } = require('../../ai-service/dist/app');
   const api = await NestFactory.create(AppModule, { logger: false, rawBody: true });
   t.after(() => { api.getHttpServer().closeAllConnections(); return api.close(); });
@@ -95,7 +108,8 @@ test('signed LINE webhooks answer with real Ollama and isolate two merchants', {
       method: 'POST', body: payload, signal: AbortSignal.timeout(45000),
       headers: { 'Content-Type': 'application/json', 'x-line-signature': createHmac('sha256', signatureSecret).update(payload).digest('base64') },
     });
-    return { status: response.status, body: await response.json(), replies: outbound.filter(reply => reply.replyToken === replyToken) };
+    const traceId = scopedLineEventId(store.channelId, JSON.parse(payload).events[0]);
+    return { traceId, replyToken, status: response.status, body: await response.json(), replies: outbound.filter(reply => reply.replyToken === replyToken) };
   }
 
   async function verify(store, result, route, facts, otherFacts = []) {
@@ -112,6 +126,45 @@ test('signed LINE webhooks answer with real Ollama and isolate two merchants', {
     assert.equal(execution.merchantId, store.merchantId);
     assert.equal(execution.channelId, store.channelId);
     assert.equal(execution.deliveryState, 'delivered');
+    verifyTrace(store, result, route);
+  }
+  function verifyTrace(store, result, route) {
+    if (traceDirectory) {
+      const trace = readAiTrace(traceDirectory, store.merchantId, result.traceId);
+      assert.ok(trace.events.every(event => event.merchant_id === store.merchantId && event.trace_id === result.traceId));
+      for (const stage of ['incoming_line_webhook', 'tenant_resolution', 'backend_context', 'ai_service_context', 'context_assembly',
+        'query_routing', 'llm_request', 'llm_response', 'evidence_binding', 'response_validation', 'line_reply', 'trace_complete']) {
+        assert.ok(trace.events.some(event => event.stage === stage), 'missing ' + stage);
+      }
+      const calls = trace.events.filter(event => event.stage === 'llm_request');
+      assert.ok(calls.length >= 2);
+      for (const call of calls) assert.ok(wirePayloads.some(body => JSON.stringify(body) === JSON.stringify(call.data.payload)), 'actual wire body mismatch');
+      if (route === 'rag' || route === 'hybrid') assert.ok(trace.events.some(event => event.stage === 'retrieval' && event.data.method === 'hybrid'));
+      const json = JSON.stringify(trace);
+      for (const secret of [store.token, store.secret, result.replyToken, process.env.AI_SERVICE_TOKEN, process.env.INTERNAL_SERVICE_TOKEN]) assert.ok(!json.includes(secret), 'secret appeared in trace');
+      const otherStore = store.merchantId === first.merchantId ? second : first;
+      assert.ok(!json.includes(otherStore.merchantId), 'other merchant identity appeared in trace');
+      console.info('AI_TRACE_E2E ' + JSON.stringify({ merchant_id: store.merchantId, trace_id: result.traceId, route,
+        events: trace.events.length, model_calls: calls.length, model: calls[0].data.payload.model,
+        artifact: `requests/${store.merchantId}/${result.traceId}.json`, line_transport: 'test_provider', inference: 'real_ollama' }));
+    }
+  }
+
+  if (process.env.CHATTO_AI_TRACE_TEST_ONLY === 'true') {
+    await t.test('real signed webhook exposes actual Qwen payload, retrieval, validation and test LINE delivery', async () => {
+      assert.ok(traceDirectory, 'trace output directory required');
+      const result = await send(first, 'trace-observability', 'What is the return window for the Orbit Mug?');
+      assert.equal(result.status, 200);
+      assert.equal(result.replies.length, 1);
+      const decision = await db.aiActionLog.findFirst({ where: { merchantId: first.merchantId }, orderBy: { createdAt: 'desc' } });
+      verifyTrace(first, result, decision.outputJson.route);
+      const observed = readAiTrace(traceDirectory, first.merchantId, result.traceId);
+      const delivered = observed.events.find(event => event.stage === 'line_reply');
+      assert.equal(delivered.data.final_response, result.replies[0].text);
+      console.info('AI_TRACE_OUTCOME ' + JSON.stringify({ decision: decision.outputJson.decision,
+        reason: decision.outputJson.reason, reply: result.replies[0].text }));
+    });
+    return;
   }
 
   await t.test('rejects another merchant’s webhook signature', async () => {

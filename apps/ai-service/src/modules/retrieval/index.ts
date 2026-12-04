@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { RagRetrievedChunk, VectorDocumentForAi } from "../../types/ai-contract.types";
 import { Bm25Index, normalizeSearchText, tokenize } from "./bm25";
+import { traceContent, traceEvent } from "@chatto/shared/ai-trace";
 export { Bm25Index, normalizeSearchText, tokenize } from "./bm25";
 
 export type RetrievalMode = "dense" | "bm25" | "hybrid" | "hybrid_rerank";
@@ -63,6 +64,7 @@ function exactEntity(query: string, document: VectorDocumentForAi): number {
 export function retrieveDocuments(
   query: string, inputDocuments: VectorDocumentForAi[], queryEmbedding?: number[], options: RetrievalOptions = {},
 ): RagRetrievedChunk[] {
+  const started = Date.now();
   const mode = options.mode ?? "hybrid";
   if (!["dense", "bm25", "hybrid", "hybrid_rerank"].includes(mode)) throw new Error("Invalid retrieval mode");
   const topK = boundedInteger(options.topK, 3, 1, 10);
@@ -74,7 +76,11 @@ export function retrieveDocuments(
   const documents = inputDocuments.filter(document => document.status.toLowerCase() === "active"
     && (!options.merchantId || document.merchant_id === options.merchantId)
     && (!allowed || allowed.includes(document.source_type)));
-  if (!query.trim() || !documents.length) return [];
+  if (!query.trim() || !documents.length) {
+    traceEvent("retrieval", () => ({ method: mode, top_k: topK, duration_ms: Date.now() - started,
+      tenant_filter: options.merchantId ?? "single_tenant_corpus", scoped_documents: documents.length, results: [] }));
+    return [];
+  }
   const lexical = corpusIndex(documents).search(query);
   const lexicalById = new Map(lexical.map(hit => [hit.index, hit]));
   const dense = documents.flatMap((document, index) => {
@@ -104,7 +110,22 @@ export function retrieveDocuments(
         rrf_score: rrf, exact_entity_score: entity, candidate_limit: limit,
         reranker: mode === "hybrid_rerank" ? "deterministic-entity-coverage-v1" : "none" } };
   });
-  return candidates.sort((left, right) => right.score - left.score).slice(0, topK);
+  const results = candidates.sort((left, right) => right.score - left.score).slice(0, topK);
+  traceEvent("retrieval", () => ({ method: mode, original_query: traceContent("context", () => query),
+    normalized_query: traceContent("context", () => normalizeSearchText(query)),
+    duration_ms: Date.now() - started, top_k: topK, candidate_limit: limit,
+    applied_filters: { merchant_id: options.merchantId ?? "single_tenant_corpus", status: "active", source_types: allowed ?? null },
+    input_documents: inputDocuments.length, scoped_documents: documents.length,
+    foreign_tenant_documents_excluded: inputDocuments.filter(document => options.merchantId && document.merchant_id !== options.merchantId).length,
+    ranking: { bm25: { k1: 1.2, b: 0.75 }, rrf_k: 60, reranker: mode === "hybrid_rerank" ? "deterministic-entity-coverage-v1" : "none" },
+    keyword_results: traceContent("retrieval", () => lexical.slice(0, limit).map(hit => ({ ...hit, document: documents[hit.index] && {
+      source_id: documents[hit.index].source_id, source_type: documents[hit.index].source_type,
+      text: documents[hit.index].chunk_text, metadata: documents[hit.index].metadata } }))),
+    vector_results: traceContent("retrieval", () => dense.slice(0, limit).map(hit => ({ ...hit, source_id: documents[hit.index].source_id,
+      text: documents[hit.index].chunk_text, metadata: documents[hit.index].metadata }))),
+    hybrid_candidates: traceContent("retrieval", () => candidates), results: traceContent("retrieval", () => results),
+  }));
+  return results;
 }
 
 function boundedInteger(value: number | undefined, fallback: number, min: number, max: number): number {

@@ -39,8 +39,11 @@ export class ConversationManagementService {
   }
   private canReturn(member: Awaited<ReturnType<ConversationManagementService["member"]>>, room: Awaited<ReturnType<ConversationManagementService["room"]>>) {
     return member.role.status === "active" && ["Owner", "Staff"].includes(member.role.name) && ["ACTIVE", "TRIAL"].includes(member.merchant.status) &&
-      (room.status === "HUMAN_ACTIVE" || room.status === "RESOLVED" && room.ownerType === "HUMAN") &&
-      (room.assignedStaffId === member.id || member.role.name === "Owner");
+      room.status !== "AI_ACTIVE";
+  }
+  private canResolve(member: Awaited<ReturnType<ConversationManagementService["member"]>>, ticket: { status: TicketStatus; assignedMerchantUserId: string | null } | null) {
+    return member.role.status === "active" && ["ACTIVE", "TRIAL"].includes(member.merchant.status) && ticket?.status === "IN_PROGRESS" &&
+      (ticket.assignedMerchantUserId === member.id || member.role.name === "Owner");
   }
   private revision(room: { controlRevision: number }, expected: number) {
     if (!Number.isSafeInteger(expected) || expected < 0 || expected !== room.controlRevision)
@@ -71,19 +74,21 @@ export class ConversationManagementService {
       const member = await this.member(db, userId, merchantId);
       const room = await this.room(db, merchantId, conversationId);
       const scope = { merchantId, conversationId: room.id };
-      const [preference, notes, ticket, assignee, members] = await Promise.all([
+      const [preference, notes, ticket, assignee, members, unresolvedIssueCount] = await Promise.all([
         db.conversationPreference.findUnique({ where: { merchantId_conversationId_merchantUserId: { ...scope, merchantUserId: member.id } } }),
         db.conversationNote.findMany({ where: scope, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 50,
           select: { id: true, content: true, createdAt: true, author: { select: { user: { select: { name: true } } } } } }),
         db.handoverTicket.findFirst({ where: { merchantId, customerId: room.customerId, ...(issueId ? { id: issueId } : {}),
           conversation: { merchantId, OR: [{ id: room.id }, { mainConversationId: room.id }] } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-          select: { id: true, aiSummary: true, reason: true, status: true, updatedAt: true, createdAt: true } }),
+          select: { id: true, aiSummary: true, reason: true, status: true, assignedMerchantUserId: true, updatedAt: true, createdAt: true } }),
         room.assignedStaffId ? db.merchantUser.findFirst({ where: { merchantId, id: room.assignedStaffId }, select: { id: true, user: { select: { name: true } } } }) : null,
         member.role.name === "Owner" ? db.merchantUser.findMany({ where: { merchantId, status: "ACTIVE", user: { status: "ACTIVE" }, role: { name: { in: ["Owner", "Staff"] } } },
           orderBy: { id: "asc" }, take: 100, select: { id: true, user: { select: { name: true } } } }) : [],
+        db.handoverTicket.count({ where: { merchantId, customerId: room.customerId, status: { in: openTickets },
+          conversation: { merchantId, OR: [{ id: room.id }, { mainConversationId: room.id }] } } }),
       ]);
       if (issueId && !ticket) throw new NotFoundException("Issue not found in this conversation");
-      return { merchantId, conversationId: room.id, status: room.status, controlRevision: room.controlRevision,
+      return { merchantId, conversationId: room.id, status: room.status, controlRevision: room.controlRevision, unresolvedIssueCount,
         customer: { customerId: room.customerId, displayName: room.customer.displayName?.trim() || "ลูกค้า LINE", pictureUrl: room.customer.profilePictureUrl,
           email: room.customer.email, phone: room.customer.phone },
         favorite: preference?.favorite ?? false, assignee: assignee ? { id: assignee.id, name: assignee.user.name } : null,
@@ -92,7 +97,7 @@ export class ConversationManagementService {
         issue: ticket ? { id: ticket.id, summary: ticket.aiSummary, reason: ticket.reason, status: ticket.status, updatedAt: ticket.updatedAt, createdAt: ticket.createdAt } : null,
         permissions: { canTakeover: this.canTakeover(member, room) || member.role.status === "active" && ["Owner", "Staff"].includes(member.role.name) && ["ACTIVE", "TRIAL"].includes(member.merchant.status) && room.status === "HUMAN_ACTIVE" && room.assignedStaffId === member.id && !!ticket && ["OPEN", "ASSIGNED"].includes(ticket.status), canSend: this.canSend(member, room),
           canReturnToAi: this.canReturn(member, room),
-          canResolveIssue: member.role.status === "active" && ["ACTIVE", "TRIAL"].includes(member.merchant.status) && room.status === "HUMAN_ACTIVE" && ticket?.status === "IN_PROGRESS" && (room.assignedStaffId === member.id || member.role.name === "Owner"),
+          canResolveIssue: this.canResolve(member, ticket),
           canAssign: member.role.status === "active" && member.role.name === "Owner" && ["ACTIVE", "TRIAL"].includes(member.merchant.status),
           canNote: member.role.status === "active" && ["Owner", "Staff"].includes(member.role.name) && ["ACTIVE", "TRIAL"].includes(member.merchant.status) } };
     }, { isolationLevel: "RepeatableRead" });
@@ -179,11 +184,9 @@ export class ConversationManagementService {
         merchantId, conversationId: room.id, senderId: userId, senderType: "SYSTEM", metadata: { path: ["control", "revision"], equals: room.controlRevision },
       } })) return { conversationId: room.id, status: room.status };
       this.revision(room, expectedRevision);
-      if (!this.canReturn(member, room)) throw new ForbiddenException("Only the assignee or Owner may return control");
+      if (room.status === "AI_ACTIVE") return { conversationId: room.id, status: room.status };
+      if (!this.canReturn(member, room)) throw new ForbiddenException("Chat management permission is required to return control");
       if (room.customer.isBlocked) throw new ConflictException({ code: "CUSTOMER_BLOCKED", message: "Customer is blocked" });
-      if (await db.handoverTicket.count({ where: { merchantId, customerId: room.customerId, status: { in: openTickets },
-        conversation: { merchantId, OR: [{ id: room.id }, { mainConversationId: room.id }] } } }))
-        throw new ConflictException({ code: "UNRESOLVED_ISSUE", message: "Resolve outstanding issues before returning to AI" });
       await db.$queryRaw`SELECT id FROM ai_settings WHERE merchant_id=${merchantId}::uuid FOR SHARE`;
       const merchant = await db.merchant.findUniqueOrThrow({ where: { id: merchantId }, select: informationSelect });
       const owner = await db.merchantUser.findFirst({ where: { merchantId, status: "ACTIVE", role: { name: "Owner", status: "active" }, user: { status: "ACTIVE" } } });
@@ -192,6 +195,7 @@ export class ConversationManagementService {
       if (!readiness.ready || readiness.channel.channelUuid !== room.channelId)
         throw new ConflictException({ code: "AI_NOT_READY", message: "Merchant settings or LINE channel are not ready" });
       await this.availability.assertReady();
+      // Control changes never resolve tickets or replay their old customer events.
       await this.fence(db, merchantId, room.id);
       await db.conversation.update({ where: { id: room.id, merchantId }, data: { status: "AI_ACTIVE", ownerType: "AI", assignedStaffId: null, controlRevision: { increment: 1 } } });
       await this.event(db, merchantId, room.id, `ส่งกลับให้ Chatto AI ดูแลการสนทนาแล้ว โดย ${member.user.name}`, userId,
@@ -225,19 +229,14 @@ export class ConversationManagementService {
   }
   resolve(userId: string, merchantId: string, id: string, issueId: string) {
     return this.locked(userId, merchantId, id, async (db, room, member) => {
-      if (room.assignedStaffId !== member.id && member.role.name !== "Owner") throw new ForbiddenException("Only the assignee or Owner can resolve this issue");
       const ticket = await db.handoverTicket.findFirst({ where: { merchantId, id: issueId, customerId: room.customerId,
         conversation: { merchantId, OR: [{ id: room.id }, { mainConversationId: room.id }] } } });
       if (!ticket) throw new NotFoundException("Issue not found");
+      if (ticket.assignedMerchantUserId !== member.id && member.role.name !== "Owner") throw new ForbiddenException("Only the issue assignee or Owner can resolve this issue");
       if (["RESOLVED", "CLOSED"].includes(ticket.status)) return { resolved: true };
-      if (ticket.status !== "IN_PROGRESS" || room.status !== "HUMAN_ACTIVE") throw new ConflictException("Take over the issue before resolving it");
+      if (!this.canResolve(member, ticket)) throw new ConflictException("Take over the issue before resolving it");
       await db.handoverTicket.update({ where: { id: ticket.id, merchantId }, data: { status: "RESOLVED" } });
-      const remaining = await db.handoverTicket.count({ where: { merchantId, customerId: room.customerId, status: { in: openTickets },
-        conversation: { merchantId, OR: [{ id: room.id }, { mainConversationId: room.id }] } } });
-      if (!remaining) {
-        await this.fence(db, merchantId, room.id);
-        await db.conversation.update({ where: { id: room.id, merchantId }, data: { status: "RESOLVED", controlRevision: { increment: 1 } } });
-      }
+      // Issue resolution is independent of who currently handles the conversation.
       await this.event(db, merchantId, room.id, `แก้ไขปัญหาแล้วโดย ${member.user.name}`, userId);
       return { resolved: true };
     });

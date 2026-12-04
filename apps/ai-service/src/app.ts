@@ -8,6 +8,7 @@ import { operationControl, RequestBudget } from "./request-budget";
 import { QaAdmission, QaCapacityExceeded } from "./modules/qa/admission";
 import { HttpKnowledgeBackend } from "./modules/qa/backend";
 import { QaEngine } from "./modules/qa/engine";
+import { traceContent, traceEvent, withAiTrace } from "@chatto/shared/ai-trace";
 
 type ErrorCode = ContractError["error"]["code"];
 function fail(response: Response, status: number, code: ErrorCode): void {
@@ -83,8 +84,14 @@ export function createApp(): express.Express {
       budget.signal.throwIfAborted();
       const backend = new HttpKnowledgeBackend(input, h);
       await backend.authorize(budget.signal);
-      const result = await engine.answer(input, backend, budget);
-      if (!response.destroyed) response.json(result);
+      await withAiTrace({ traceId: input.request_id, merchantId: input.merchant_id,
+        conversationId: input.conversation_id, messageId: input.message.id, executionId: input.execution.id }, "ai-service", async () => {
+        traceEvent("ai_service_context", () => ({ purpose: input.purpose,
+          context: traceContent("context", () => ({ ai_context: input.ai_context, policy: input.policy,
+            ai_options: input.ai_options, message: input.message })), provenance: "authorized LocalQaRequest from backend" }));
+        const result = await engine.answer(input, backend, budget);
+        if (!response.destroyed) response.json(result);
+      }, false);
     } catch (error) {
       const code = error instanceof QaCapacityExceeded ? "CAPACITY_EXCEEDED"
         : budget.signal.aborted ? "DEADLINE_EXCEEDED" : "DEPENDENCY_UNAVAILABLE";

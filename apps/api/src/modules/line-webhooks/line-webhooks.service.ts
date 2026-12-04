@@ -9,6 +9,7 @@ import { LineChannelRuntimeService, TrustedLineChannel } from "./line-channel-ru
 import { activeAiEpoch } from "../merchant-activation/activation-readiness";
 import { LineCustomerProfileService, ProfileIdentity } from "../line-profiles/line-customer-profile.service";
 import type { LineWebhookEvent, LineWebhookHandleResult, LineWebhookTextMessageEvent } from "./types/line-webhook.types";
+import { bindAiTrace, traceContent, traceError, traceEvent, withAiTrace } from "@chatto/shared/ai-trace";
 
 interface LineJob extends TrustedLineChannel {
   eventId: string;
@@ -58,6 +59,11 @@ export class LineWebhooksService {
     const result: LineWebhookHandleResult = { ok: true, receivedEvents: body.events.length,
       processedEvents: 0, ignoredEvents: 0, duplicateEvents: 0 };
     for (const event of body.events) {
+      await withAiTrace({ traceId: scopedLineEventId(context.channelId, event), merchantId: context.merchantId }, "api", async () => {
+      traceEvent("incoming_line_webhook", () => ({ event_type: event.type,
+        provider_timestamp: new Date(event.timestamp).toISOString(),
+        customer_message: this.textEvent(event) ? traceContent("context", () => event.message.text) : null,
+        channel_id: context.channelId, authenticated: true }));
       const outcome = await this.ingest(context, event);
       if (outcome === "duplicate") result.duplicateEvents++;
       else if (!outcome) result.ignoredEvents++;
@@ -66,6 +72,7 @@ export class LineWebhooksService {
         // Await bounded AI I/O instead of leaving an untracked background task.
         await this.respond(outcome, event as LineWebhookTextMessageEvent);
       }
+      });
     }
     return result;
   }
@@ -87,11 +94,15 @@ export class LineWebhooksService {
   }
 
   private async ingest(context: TrustedLineChannel, event: LineWebhookEvent): Promise<LineJob | "duplicate" | null> {
+    const started = Date.now();
     const eventId = scopedLineEventId(context.channelId, event);
     let profile: ProfileIdentity | undefined;
+    let reason = "UNSUPPORTED_EVENT";
+    let resolution: Record<string, unknown> = {};
     const result = await this.runtime.locked(context, async db => {
       const previous = await db.lineWebhookEvent.findUnique({ where: { webhookEventId: eventId } });
       if (previous) {
+        reason = "DUPLICATE_EVENT";
         if (previous.merchantId !== context.merchantId || previous.channelId !== context.channelId)
           throw new BadRequestException("Invalid LINE event relationship");
         await db.lineWebhookEvent.updateMany({ where: { id: previous.id, merchantId: context.merchantId, channelId: context.channelId }, data: { isDuplicate: true } });
@@ -118,6 +129,7 @@ export class LineWebhooksService {
       const existingMessage = await db.message.findFirst({ where: { merchantId: context.merchantId,
         externalMessageId: event.message.id, senderType: "CUSTOMER", conversation: { merchantId: context.merchantId, channelId: context.channelId } }, select: { id: true } });
       if (existingMessage) {
+        reason = "DUPLICATE_MESSAGE";
         await db.lineWebhookEvent.update({ where: { webhookEventId: eventId, merchantId: context.merchantId },
           data: { isDuplicate: true, processedAt: new Date(), rawPayload: { version: 1, revision: context.revision, phase: "duplicate_message" } } });
         return "duplicate";
@@ -131,19 +143,29 @@ export class LineWebhooksService {
         senderType: "CUSTOMER", messageType: "TEXT", content: event.message.text, externalMessageId: event.message.id,
         createdAt: new Date(event.timestamp),
         metadata: { line: { sourceWebhookEventId: eventId } } } });
+      resolution = { conversation_id: conversation.id, message_id: message.id,
+        conversation_status: conversation.status, customer_blocked: customer.isBlocked };
       // The database trigger advances canonical activity with greatest(old, timestamp).
       if (customer.isBlocked || conversation.status !== "AI_ACTIVE") {
+        reason = customer.isBlocked ? "CUSTOMER_BLOCKED" : "CONVERSATION_NOT_AI_ACTIVE";
         await db.lineWebhookEvent.update({ where: { webhookEventId: eventId, merchantId: context.merchantId },
           data: { processedAt: new Date(), rawPayload: { version: 1, revision: context.revision, phase: "human_or_blocked" } } });
         return null;
       }
       const activationEpoch = await activeAiEpoch(db, context.merchantId);
       if (!activationEpoch) {
+        reason = "AI_DISABLED";
         await this.markAiDisabled(db, context, eventId);
         return null;
       }
+      reason = "AI_ELIGIBLE";
       return { ...context, eventId, customerId: customer.id, conversationId: conversation.id, messageId: message.id, activationEpoch };
     });
+    bindAiTrace({ conversationId: typeof resolution.conversation_id === "string" ? resolution.conversation_id : undefined,
+      messageId: typeof resolution.message_id === "string" ? resolution.message_id : undefined });
+    traceEvent("tenant_resolution", () => ({ merchant_id: context.merchantId, store_id: context.merchantId,
+      store_id_source: "Merchant.id (same tenant identifier)", resolution: "verified_channel_row",
+      ...resolution, ai_eligible: Boolean(result && result !== "duplicate"), reason, duration_ms: Date.now() - started }));
     // Schedule only after commit; a profile outage never holds the webhook/AI lock.
     if (profile) this.profiles?.schedule(profile);
     return result;
@@ -182,7 +204,10 @@ export class LineWebhooksService {
           data: { rawPayload: { version: 1, revision: job.revision, phase: "ai_started" } } });
         return true;
       });
-      if (!claimed) return;
+      if (!claimed) {
+        traceEvent("ai_ineligible", () => ({ reason: "RUNTIME_FLAG_OR_ACTIVATION_CHANGED_OR_EVENT_ALREADY_CLAIMED" }));
+        return;
+      }
       const response = await this.ai.chat(job);
       const lineMetadata = { sourceWebhookEventId: job.eventId, channelId: job.channelId, credentialRevision: job.revision };
       const aiMetadata = { requestId: response.request_id, executionId: response.execution_id,
@@ -191,15 +216,19 @@ export class LineWebhooksService {
         await this.ownedJob(db, job);
         // Pause during an in-flight LLM call suppresses both reservation and delivery.
         if (await activeAiEpoch(db, job.merchantId) !== job.activationEpoch) {
+          traceEvent("line_reply", () => ({ status: "suppressed", reason: "ACTIVATION_CHANGED" }));
           await this.authority.fail(job.merchantId, job.eventId, db, "suppressed");
           await this.markAiDisabled(db, job, job.eventId);
           return null;
         }
         if (!await this.authority.reserve(db, job, response)) {
+          traceEvent("line_reply", () => ({ status: "suppressed", reason: "AUTHORITY_HANDOVER_RESERVATION", decision: response.decision }));
           await db.lineWebhookEvent.update({ where: { webhookEventId: job.eventId, merchantId: job.merchantId },
             data: { processedAt: new Date(), rawPayload: { version: 1, revision: job.revision, phase: "handover" } } });
           return null;
         }
+        traceEvent("line_response_authorized", () => ({ decision: response.decision, route: response.route,
+          knowledge_version: response.knowledge_version, authority_reservation: "accepted" }));
         const message = await db.message.create({ data: { merchantId: job.merchantId, conversationId: job.conversationId,
           senderType: "AI", messageType: "TEXT", content: response.reply.text.slice(0, 5000),
           metadata: { line: { ...lineMetadata, delivery: "reserved" }, ai: aiMetadata } } });
@@ -214,6 +243,7 @@ export class LineWebhooksService {
         const { event } = await this.ownedJob(db, job, response.decision === "handover");
         if ((event.rawPayload as { phase?: unknown }).phase !== "reply_reserved") return;
         if (await activeAiEpoch(db, job.merchantId) !== job.activationEpoch || !await this.authority.deliverable(db, job, response)) {
+          traceEvent("line_reply", () => ({ status: "suppressed", reason: "ACTIVATION_OR_DELIVERY_AUTHORITY_CHANGED" }));
           await db.message.update({ where: { id: outbound.id, merchantId: job.merchantId },
             data: { metadata: { line: { ...lineMetadata, delivery: "suppressed" }, ai: aiMetadata } } });
           await this.authority.delivery(db, response.execution_id, "suppressed");
@@ -221,7 +251,14 @@ export class LineWebhooksService {
           return;
         }
         await this.authority.delivery(db, response.execution_id, "sending");
+        const replyStarted = Date.now();
+        traceEvent("line_reply_request", () => ({ final_response: traceContent("context", () => outbound.content),
+          transport: "LINE Messaging API reply", execution_id: response.execution_id }));
         const delivery = await this.provider.reply(this.runtime.accessToken(channel), input.replyToken, outbound.content);
+        traceEvent("line_reply", () => ({ status: delivery.outcome, http_status: delivery.statusCode ?? null,
+          duration_ms: Date.now() - replyStarted, response_timestamp: new Date().toISOString(),
+          final_response: traceContent("context", () => outbound.content),
+          success: delivery.outcome === "delivered", meaning: "LINE API accepted; customer read receipt unavailable" }));
         await this.authority.delivery(db, response.execution_id, delivery.outcome);
         // Definitive provider authentication failure invalidates this revision's
         // readiness. Keep the ownership reservation until explicit disconnect.
@@ -237,7 +274,8 @@ export class LineWebhooksService {
         await db.lineWebhookEvent.update({ where: { id: event.id, merchantId: job.merchantId },
           data: { processedAt: new Date(), rawPayload: { version: 1, revision: job.revision, phase: delivery.outcome } } });
       });
-    } catch {
+    } catch (error) {
+      traceError("line_processing_error", error);
       // Never log customer text or provider errors. Reserved replies remain
       // uncertain for reconciliation; failed/stale AI requests are not repeated.
       await this.authority.fail(job.merchantId, job.eventId).catch(() => undefined);

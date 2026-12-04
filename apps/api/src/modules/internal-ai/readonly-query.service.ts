@@ -4,6 +4,7 @@ import { MAX_BODY_BYTES, QueryRowSchema, type QueryRow } from "@chatto/shared/ai
 import { PrismaService } from "../../prisma/prisma.service";
 import { localReadTransaction, readKnowledgeVersion, type LocalKnowledgeScope } from "./local-knowledge.service";
 import { compileReadonlyQuery } from "./readonly-query.compiler";
+import { traceContent, traceEvent } from "@chatto/shared/ai-trace";
 
 // The compiler only exposes these logical relation names. The backend binds
 // the authenticated merchant as $1 before binding the parser's literals.
@@ -28,6 +29,7 @@ export class ReadonlyQueryService {
   constructor(private readonly prisma: PrismaService) {}
 
   async query(scope: LocalKnowledgeScope, version: string, statement: string) {
+    const started = Date.now();
     const compiled = compileReadonlyQuery(statement);
     const { policy, merchantId } = scope;
     const isCatalog = compiled.relation === "catalog";
@@ -47,6 +49,11 @@ export class ReadonlyQueryService {
     const raw = await localReadTransaction(this.prisma, scope.deadlineAtMs, async db => {
       if (await readKnowledgeVersion(db, merchantId) !== version) throw new ConflictException("STALE_KNOWLEDGE");
       try {
+        traceEvent("readonly_query_execution", () => ({ tenant_filter: merchantId, relation: compiled.relation,
+          read_only_transaction: true, limit: compiled.limit, offset: compiled.offset,
+          statement: traceContent("context", () => projection + compiled.sql),
+          bound_parameters: traceContent("context", () => [merchantId, ...compiled.parameters]),
+          provenance: "compileReadonlyQuery; merchant comes from LocalAiAuthorityService.require" }));
         // Only the fixed projection and compiler-reconstructed SQL reach Postgres.
         return await db.$queryRawUnsafe<Record<string, unknown>[]>(
           projection + compiled.sql, merchantId, ...compiled.parameters,
@@ -79,6 +86,9 @@ export class ReadonlyQueryService {
     if (Buffer.byteLength(JSON.stringify(result), "utf8") > MAX_BODY_BYTES) {
       throw new ServiceUnavailableException("INCOMPLETE_FACTS");
     }
+    traceEvent("readonly_query_database_result", () => ({ duration_ms: Date.now() - started,
+      columns: result.columns, row_count: result.rows.length, truncated: result.truncated, version,
+      result: traceContent("retrieval", () => result) }));
     return result;
   }
 }

@@ -16,5 +16,6 @@ backups/
 *.private.yml
 *.private.yaml
 *.log
+logs/ai-traces/
 postgres-data
 apps/api/storage/

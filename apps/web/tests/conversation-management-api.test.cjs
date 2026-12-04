@@ -24,5 +24,5 @@ test('backend errors are finite and never display raw internal/provider details'
  for(const status of [400,401,403,404,409,500]){global.fetch=async()=>new Response('private database/provider details',{status});await assert.rejects(api.getConversationDetail(merchant,room),e=>e.status===status&&!e.message.includes('private'));}
 });
 test('return failures show a safe actionable explanation from an allowlisted code',async t=>{
- const old=global.fetch;t.after(()=>global.fetch=old);for(const code of ['AI_DISABLED','AI_NOT_READY','AI_UNAVAILABLE','UNRESOLVED_ISSUE','CUSTOMER_BLOCKED','CONTROL_CHANGED']){global.fetch=async()=>Response.json({code,message:'SECRET PROVIDER DETAILS'},{status:409});await assert.rejects(api.changeConversation(merchant,room,'return-to-ai',{expectedRevision:2}),e=>e.status===409&&!e.message.includes('SECRET')&&e.message.length>20);}
+ const old=global.fetch;t.after(()=>global.fetch=old);for(const code of ['AI_DISABLED','AI_NOT_READY','AI_UNAVAILABLE','CUSTOMER_BLOCKED','CONTROL_CHANGED']){global.fetch=async()=>Response.json({code,message:'SECRET PROVIDER DETAILS'},{status:409});await assert.rejects(api.changeConversation(merchant,room,'return-to-ai',{expectedRevision:2}),e=>e.status===409&&!e.message.includes('SECRET')&&e.message.length>20);}
 });

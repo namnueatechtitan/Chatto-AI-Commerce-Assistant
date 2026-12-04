@@ -1,5 +1,7 @@
 # AI ↔ Human handover implementation report
 
+Historical report for 2 December. Assignment-only return, unresolved-ticket blocking and final-ticket conversation resolution described below were superseded by the [4 December workflow change](human-to-ai-return-20261204.md). See [current architecture](../architecture/bidirectional-handover.md) for active rules.
+
 2 December 2026, Asia/Bangkok. Implementation phases H0–H6 completed for the existing local deployment. Live customer delivery/generation checks remain explicitly pending.
 
 ## Feature status

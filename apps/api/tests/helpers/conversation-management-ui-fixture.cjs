@@ -13,7 +13,7 @@ const { CredentialCipherService } = require('../../dist/security/credential-ciph
 (async()=>{
  const value=process.env.CHATTO_MANAGEMENT_DB_URL,url=new URL(value);
  if(process.env.CHATTO_MANAGEMENT_DB_CONFIRMED!=='1'||url.hostname!=='127.0.0.1'||url.pathname!=='/chatto_conversations_test')throw Error('Disposable database required');
- const admin=new PrismaClient({datasources:{db:{url:value}}});const runtimeUrl=new URL(url);runtimeUrl.username='chatto_api_runtime';runtimeUrl.password='synthetic-conversation-test';
+ const admin=new PrismaClient({datasources:{db:{url:value}}});const runtimeUrl=new URL(url);runtimeUrl.username='chatto_api_runtime';runtimeUrl.password=process.env.CHATTO_MANAGEMENT_RUNTIME_PASSWORD||'synthetic-conversation-test';
  const db=new PrismaClient({datasources:{db:{url:runtimeUrl.href}}});
  process.env.LINE_REPLY_ENABLED='true';process.env.LINE_CREDENTIAL_ACTIVE_KEY_ID='ui-test';process.env.LINE_CREDENTIAL_KEYRING=JSON.stringify({'ui-test':randomBytes(32).toString('base64')});process.env.WEB_URL='http://localhost:3007';
  const cipher=new CredentialCipherService(),sessions=new AuthSessionService(db),merchants=new MerchantsService(db);

@@ -1,5 +1,5 @@
 export interface ManagedConversation {
-  merchantId: string; conversationId: string; status: string; favorite: boolean; controlRevision: number;
+  merchantId: string; conversationId: string; status: string; favorite: boolean; controlRevision: number; unresolvedIssueCount: number;
   customer: { customerId: string; displayName: string; pictureUrl: string | null; email: string | null; phone: string | null };
   assignee: { id: string; name: string } | null; members: { id: string; name: string }[];
   notes: { id: string; content: string; createdAt: string; authorName: string }[];
@@ -21,7 +21,6 @@ export class ConversationActionError extends Error {
       AI_DISABLED: "AI ของร้านถูกปิดอยู่ กรุณาเปิด AI ในการตั้งค่าก่อน",
       AI_NOT_READY: "ข้อมูลร้าน การตั้งค่า AI หรือ LINE OA ยังไม่พร้อม กรุณาตรวจสอบการตั้งค่า",
       AI_UNAVAILABLE: "บริการ AI ยังไม่พร้อมใช้งาน ขณะนี้ผู้ดูแลยังควบคุมแชทอยู่ กรุณาลองใหม่ภายหลัง",
-      UNRESOLVED_ISSUE: "ยังมีปัญหาลูกค้าที่ต้องให้ผู้ดูแลจัดการ กรุณาแก้ไขปัญหาก่อนส่งกลับ AI",
       CUSTOMER_BLOCKED: "ลูกค้ารายนี้ถูกบล็อก จึงยังส่งกลับให้ AI ดูแลไม่ได้",
       CONTROL_CHANGED: "ผู้ดูแลหรือสถานะแชทเปลี่ยนแล้ว กรุณาตรวจสอบสถานะล่าสุดแล้วลองอีกครั้ง",
     };

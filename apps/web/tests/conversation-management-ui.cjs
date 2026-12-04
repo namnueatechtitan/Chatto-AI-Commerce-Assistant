@@ -24,6 +24,55 @@ async function ready(check,label,timeout=20000){const until=Date.now()+timeout;w
  const namedClick=async text=>{await ready(()=>evaluate(`[...document.querySelectorAll('button')].some(e=>e.textContent===${JSON.stringify(text)}&&!e.disabled)`),'enabled '+text);await evaluate(`[...document.querySelectorAll('button')].find(e=>e.textContent===${JSON.stringify(text)}&&!e.disabled).click();true`);await pause(70);};
  const screenshot=async name=>{const image=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await fs.writeFile(path.join(out,name+'.png'),Buffer.from(image.data,'base64'));};
  const measure=()=>evaluate(`(()=>{const visible=e=>!!e.getClientRects().length;return{width:innerWidth,scrollWidth:document.documentElement.scrollWidth,overflow:[...document.querySelectorAll('main *')].filter(e=>visible(e)&&e.clientWidth>0&&e.scrollWidth>e.clientWidth+2&&getComputedStyle(e).overflowX==='visible'&&!['INPUT','TEXTAREA','SVG','PATH'].includes(e.tagName)).map(e=>({tag:e.tagName,class:String(e.className),client:e.clientWidth,scroll:e.scrollWidth})).slice(0,10)}})()`);
+ if(process.env.CHATTO_RETURN_WORKFLOW_UI_ONLY==='1'){
+  await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1024,deviceScaleFactor:1,mobile:false});
+  const detail=id=>evaluate(`fetch('/api/conversations/management/${id}?merchantId=${a.id}').then(r=>r.json())`);
+  const composerReady=()=>ready(()=>evaluate("!!document.querySelector('textarea[aria-label=\"ข้อความถึงลูกค้า\"]')"),'composer ready');
+  async function confirmReturn(id,label){
+   const before=await detail(id);assert.notEqual(before.status,'AI_ACTIVE');await namedClick('ส่งกลับให้ AI ดูแล');
+   await ready(()=>evaluate("!!document.querySelector('dialog[open]')"),'confirmation open');
+   assert.equal(await evaluate("document.querySelector('dialog[open] h2').textContent"),'ส่งกลับให้ AI ดูแลลูกค้า?');
+   assert.equal(await evaluate("document.querySelector('dialog[open] > p').textContent"),'Chatto AI จะกลับมาตอบข้อความใหม่โดยอัตโนมัติ โดยใช้บริบทการสนทนาเดิม คุณสามารถรับช่วงต่ออีกครั้งได้ทุกเมื่อ');
+   if(before.unresolvedIssueCount>0){
+    assert.ok(await evaluate("!document.querySelector('dialog[open] [role=status]')"),'unresolved issue warning is hidden');
+    assert.ok(await evaluate("[...document.querySelectorAll('dialog[open] button')].some(e=>e.textContent==='ยืนยัน'&&!e.disabled)"));
+   }
+   await screenshot(label+'-confirmation');await namedClick('ยืนยัน');
+   await ready(()=>evaluate("!document.querySelector('dialog[open]')&&document.querySelector('textarea[aria-label=\"ข้อความถึงลูกค้า\"]')?.disabled"),'return completes');
+   const after=await detail(id);assert.equal(after.status,'AI_ACTIVE');assert.equal(after.assignee,null);assert.equal(after.permissions.canReturnToAi,false);assert.equal(after.controlRevision,before.controlRevision+1);
+   assert.deepEqual(after.issue,before.issue);assert.equal(after.unresolvedIssueCount,before.unresolvedIssueCount);
+   results.push({label,status:'PASS',preservedIssue:after.issue?.status??null});
+  }
+  const pending=meta.rooms[0][0];await cookie(meta.ownerToken);await goto(url(a,pending.id));await composerReady();
+  await namedClick('ส่งกลับให้ AI ดูแล');await namedClick('ยกเลิก');assert.equal((await detail(pending.id)).status,'HANDOVER_REQUESTED');
+  await confirmReturn(pending.id,'owner-pending-issue');
+  const assigned=meta.rooms[0][6];await cookie(meta.staffToken);await goto(url(a,assigned.id));await composerReady();
+  await namedClick('รับช่วงต่อ');await ready(()=>evaluate("!document.querySelector('textarea[aria-label=\"ข้อความถึงลูกค้า\"]').disabled"),'assigned Staff takeover');
+  await confirmReturn(assigned.id,'assigned-staff');
+  await evaluate("document.querySelector('details[class*=resolve]').open=true;true");await namedClick('ยืนยันแก้ไขแล้ว');
+  await ready(async()=>{const value=await detail(assigned.id);return value.issue.status==='RESOLVED'&&value.status==='AI_ACTIVE';},'ticket resolved independently while AI active');
+  const unassigned=meta.rooms[0][1];await goto(url(a,unassigned.id));await composerReady();
+  assert.ok(await evaluate("document.querySelector('textarea[aria-label=\"ข้อความถึงลูกค้า\"]').disabled"),'unassigned Staff cannot send');
+  await confirmReturn(unassigned.id,'unassigned-staff');await goto(url(a,unassigned.id));await composerReady();assert.equal((await detail(unassigned.id)).issue.status,'IN_PROGRESS');
+  assert.equal(await evaluate(`fetch('/api/conversations/management/${unassigned.id}/return-to-ai?merchantId=${b.id}',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({expectedRevision:1})}).then(r=>r.status)`),404);
+  const ownedByStaff=meta.rooms[0][9];await goto(url(a,ownedByStaff.id));await composerReady();await namedClick('รับช่วงต่อ');
+  await ready(()=>evaluate("!document.querySelector('textarea[aria-label=\"ข้อความถึงลูกค้า\"]').disabled"),'Staff owns room');
+  await cookie(meta.ownerToken);await goto(url(a,ownedByStaff.id));await composerReady();await confirmReturn(ownedByStaff.id,'unassigned-owner');
+  await send('Page.navigate',{url:origin+'/dashboard?merchantId='+a.id});
+  await ready(()=>evaluate("!!document.querySelector('section[aria-label=\"ประวัติการสนทนา\"] header')"),'mini chat ready');
+  await click(`[data-conversation-id="${pending.id}"]`);await ready(()=>evaluate("document.querySelector('section[aria-label=\"ประวัติการสนทนา\"] header strong')?.textContent==='ลูกค้าทดสอบ A 1'"),'exact mini room selected');
+  await namedClick('รับช่วงต่อ');await ready(()=>evaluate("!document.querySelector('textarea[aria-label=\"ข้อความถึงลูกค้า\"]').disabled"),'mini takes over');
+  await confirmReturn(pending.id,'mini-chat-unresolved');
+  const normal=meta.rooms[0][3];await goto(url(a,normal.id));await composerReady();await namedClick('รับช่วงต่อ');
+  await fetch('http://127.0.0.1:4027/__fixture/ai?available=0');await namedClick('ส่งกลับให้ AI ดูแล');await namedClick('ยืนยัน');
+  await ready(()=>evaluate("document.querySelector('dialog[open] [role=alert]')?.innerText.includes('บริการ AI ยังไม่พร้อมใช้งาน')"),'readiness failure retained');
+  assert.equal((await detail(normal.id)).status,'HUMAN_ACTIVE');await fetch('http://127.0.0.1:4027/__fixture/ai?available=1');await namedClick('ยกเลิก');
+  await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});await confirmReturn(normal.id,'mobile-return');
+  assert.ok((await measure()).scrollWidth<=390);assert.equal(errors.length,0);
+  assert.equal((await(await fetch('http://127.0.0.1:4027/__fixture/delivery')).json()).pushes,0);
+  await fs.writeFile(path.join(out,'return-workflow-results.json'),JSON.stringify({status:'PASS',fixtureOnly:true,realDatabase:true,realProvider:false,results,errors},null,2));
+  console.log(JSON.stringify({status:'PASS',returnWorkflows:results.length,runtimeErrors:errors.length,liveProviderCalls:0}));return;
+ }
  if(process.env.CHATTO_AI_AVATAR_ONLY==='1'){
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});await goto(url());
   const checkAvatar=async label=>{await ready(()=>evaluate("Array.from(document.querySelectorAll('[data-sender=AI] img')).some(e=>e.complete&&e.naturalWidth>0)"),label+' AI avatar');assert.ok(await evaluate("Array.from(document.querySelectorAll('[data-sender=AI] img')).every(e=>decodeURIComponent(e.currentSrc).includes('/images/onboarding/hero.png')&&e.getBoundingClientRect().width===e.getBoundingClientRect().height&&getComputedStyle(e).objectFit==='contain')"));assert.ok(await evaluate("!Array.from(document.querySelectorAll('[data-sender=CUSTOMER] img,aside[aria-label=\"แถบเมนูร้านค้า\"] img,summary[aria-label^=\"บัญชี\"] img')).some(e=>decodeURIComponent(e.currentSrc).includes('/images/onboarding/hero.png'))"),'non-AI profiles remain distinct');assert.ok(await evaluate("document.querySelector('[data-sender=AI]').innerText.includes('Chatto')&&document.querySelector('[data-sender=AI] p').textContent.startsWith('คำตอบ AI ที่บันทึกไว้')"),'historical content unchanged, only AI identity presentation updated');assert.ok((await measure()).scrollWidth<=1440);};
@@ -82,7 +131,8 @@ async function ready(check,label,timeout=20000){const until=Date.now()+timeout;w
  const targetRoom=meta.rooms[0][6];await click(`[data-issue-id="${targetRoom.ticketId}"] button`);
  await ready(()=>evaluate(`new URLSearchParams(location.search).get('conversation')==='${targetRoom.id}'&&!!document.querySelector('textarea[aria-label="ข้อความถึงลูกค้า"]')&&!document.querySelector('textarea[aria-label="ข้อความถึงลูกค้า"]').disabled`),'issue takeover navigates to exact conversation');
  await evaluate("document.querySelector('details[class*=resolve]').open=true;true");await namedClick('ยืนยันแก้ไขแล้ว');
- await ready(()=>evaluate("document.querySelector('textarea[aria-label=\"ข้อความถึงลูกค้า\"]').disabled&&document.querySelector('[aria-label=\"การสนทนาที่เลือก\"] header').innerText.includes('แก้ไขแล้ว')"),'persisted resolution');
+ await ready(()=>evaluate("!document.querySelector('details[class*=resolve]')&&!document.querySelector('textarea[aria-label=\"ข้อความถึงลูกค้า\"]').disabled"),'issue resolution preserves human conversation handling');
+ assert.equal((await evaluate(`fetch('/api/conversations/management/${targetRoom.id}?merchantId=${a.id}').then(r=>r.json())`)).issue.status,'RESOLVED');
  await goto(url());await ready(()=>evaluate("!!document.querySelector('select[aria-label=\"เลือกผู้ดูแล\"]')"),'assignee options');
  await evaluate("(()=>{const e=document.querySelector('select[aria-label=\"เลือกผู้ดูแล\"]');e.value=[...e.options].find(o=>o.text==='Merchant Test Staff').value;e.dispatchEvent(new Event('change',{bubbles:true}));})()");await namedClick('บันทึกผู้ดูแล');
  await ready(()=>evaluate("document.querySelector('textarea[aria-label=\"ข้อความถึงลูกค้า\"]').disabled"),'owner cannot send after assignment transfers');

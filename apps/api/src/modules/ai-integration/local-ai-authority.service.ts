@@ -15,6 +15,7 @@ import type { MerchantAiSettings } from "../merchant-ai-settings/merchant-ai-set
 import { openingStatus } from "../store-information/business-hours";
 import { readKnowledgeVersion } from "../internal-ai/local-knowledge.service";
 import { requireMerchantPermission } from "../store-information/merchant-permissions";
+import { traceContent, traceEvent } from "@chatto/shared/ai-trace";
 
 export interface LocalLineChatInput {
   merchantId: string;
@@ -472,7 +473,7 @@ export class LocalAiAuthorityService {
         { senderType: "HUMAN_AGENT", metadata: { path: ["line", "delivery"], equals: "delivered" } },
       ] }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 8,
     select: { id: true, content: true, createdAt: true, senderType: true, metadata: true } });
-    return messages.reverse().filter(row => row.content.trim().length > 0 && row.content.length <= 12000)
+    const result: History[] = messages.reverse().filter(row => row.content.trim().length > 0 && row.content.length <= 12000)
       .map(row => {
         const decision = (row.metadata as { ai?: { decision?: string } } | null)?.ai?.decision;
         return { id: row.id, content: row.content, created_at: row.createdAt.toISOString(),
@@ -480,5 +481,13 @@ export class LocalAiAuthorityService {
           decision: decision === "answer" || decision === "clarify" || decision === "handover" ? decision : null,
           response_class: null };
       });
+    traceEvent("backend_history_selection", () => ({ provenance: "LocalAiAuthorityService.history / Message",
+      filters: { merchant_id: job.merchantId, conversation_id: job.conversationId, includes_historical_threads: true,
+        before: before.toISOString(), customer_and_delivered_ai_or_human_only: true, take: 8 },
+      selected: traceContent("context", () => result), selected_count: result.length, queried_count: messages.length,
+      excluded: traceContent("context", () => messages.filter(row => !result.some(selected => selected.id === row.id))
+        .map(row => ({ id: row.id, content: row.content, reason: "empty_or_over_12000_characters" }))),
+      older_database_rows_not_loaded: true, exact_older_row_count: null }));
+    return result;
   }
 }

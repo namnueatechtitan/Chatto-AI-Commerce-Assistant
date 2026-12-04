@@ -22,7 +22,7 @@ test('Conversation management against disposable PostgreSQL and restricted API r
   const url = new URL(process.env.CHATTO_MANAGEMENT_DB_URL);
   assert.equal(url.hostname, '127.0.0.1'); assert.equal(url.pathname, '/chatto_conversations_test');
   const admin = new PrismaClient({ datasources: { db: { url: url.href } } });
-  const runtimeUrl = new URL(url); runtimeUrl.username = 'chatto_api_runtime'; runtimeUrl.password = 'synthetic-conversation-test';
+  const runtimeUrl = new URL(url); runtimeUrl.username = 'chatto_api_runtime'; runtimeUrl.password = process.env.CHATTO_MANAGEMENT_RUNTIME_PASSWORD || 'synthetic-conversation-test';
   const db = new PrismaClient({ datasources: { db: { url: runtimeUrl.href } } });
   let app;
   t.after(async () => { await app?.close(); await db.$disconnect(); await admin.$disconnect(); });
@@ -81,7 +81,7 @@ test('Conversation management against disposable PostgreSQL and restricted API r
   await t.test('membership, CSRF origin and role isolation protect every operation', async () => {
     for (const suffix of ['stats', 'issues', a.room.id]) assert.equal((await request(null, a, suffix)).status, 401);
     for (const suffix of ['stats', 'issues', b.room.id]) assert.equal((await request(a.owner, b, suffix)).status, 404);
-    for (const [action, body] of [['takeover', {}], ['favorite', { favorite: true }], ['note', { content: 'x', requestId: randomUUID() }], ['send', { content: 'x', requestId: randomUUID() }], ['assign', { memberId: b.staff.member.id }]])
+    for (const [action, body] of [['takeover', {}], ['return-to-ai', { expectedRevision: 0 }], ['favorite', { favorite: true }], ['note', { content: 'x', requestId: randomUUID() }], ['send', { content: 'x', requestId: randomUUID() }], ['assign', { memberId: b.staff.member.id }]])
       assert.equal((await change(a.owner, b, action, body)).status, 404);
     assert.equal((await request(a.owner, a, `${a.room.id}/takeover`, {}, 'https://untrusted.invalid')).status, 403);
     assert.equal((await change(a.owner, a, 'send', { content: 'before takeover', requestId: randomUUID() })).status, 403);
@@ -181,13 +181,14 @@ test('Conversation management against disposable PostgreSQL and restricted API r
     await management.resolve(winner.user.id, a.merchant.id, a.room.id, waiting.items[0].id);
     assert.equal((await admin.conversation.findUniqueOrThrow({ where: { id: a.room.id } })).status, 'HUMAN_ACTIVE', 'other independent cases keep the room in human mode');
   });
-  await t.test('resolving the final active issue persists resolution without immediately resuming AI', async () => {
+  await t.test('resolving the final active issue leaves conversation handling unchanged', async () => {
     await management.takeover(b.owner.user.id, b.merchant.id, b.room.id, (await admin.conversation.findUniqueOrThrow({where:{id:b.room.id}})).controlRevision, b.ticket.id);
-    await assert.rejects(management.resolve(b.staff.user.id, b.merchant.id, b.room.id, (await admin.conversation.findUniqueOrThrow({where:{id:b.room.id}})).controlRevision, b.ticket.id), error => error.getStatus() === 403);
+    await assert.rejects(management.resolve(b.staff.user.id, b.merchant.id, b.room.id, b.ticket.id), error => error.getStatus() === 403);
     await management.resolve(b.owner.user.id, b.merchant.id, b.room.id, b.ticket.id);
     assert.equal((await admin.handoverTicket.findUniqueOrThrow({ where: { id: b.ticket.id } })).status, 'RESOLVED');
-    assert.equal((await admin.conversation.findUniqueOrThrow({ where: { id: b.room.id } })).status, 'RESOLVED');
-    assert.equal((await management.detail(b.owner.user.id, b.merchant.id, b.room.id)).permissions.canSend, false);
+    const room = await admin.conversation.findUniqueOrThrow({ where: { id: b.room.id } });
+    assert.equal(room.status, 'HUMAN_ACTIVE'); assert.equal(room.controlRevision, 1);
+    assert.equal((await management.detail(b.owner.user.id, b.merchant.id, b.room.id)).permissions.canSend, true);
     assert.deepEqual(await management.resolve(b.owner.user.id, b.merchant.id, b.room.id, b.ticket.id), { resolved: true });
     await assert.rejects(management.takeover(b.owner.user.id, b.merchant.id, b.room.id, (await admin.conversation.findUniqueOrThrow({where:{id:b.room.id}})).controlRevision, b.ticket.id), error => error.getStatus() === 409);
   });
@@ -250,7 +251,7 @@ test('Conversation management against disposable PostgreSQL and restricted API r
     await management.takeover(d.staff.user.id,d.merchant.id,d.room.id,2);
     assert.equal((await change(d.staff,d,'return-to-ai',{expectedRevision:1})).status,409);
   });
-  await t.test('return respects AI disabled, service unavailable, blocked customer and unresolved issues',async()=>{
+  await t.test('return respects readiness and blocked customers but preserves unresolved issues',async()=>{
     const d=await fixture('E',false);await management.takeover(d.owner.user.id,d.merchant.id,d.room.id,0);process.env.AI_RUNTIME_ENABLED='true';
     const back=()=>change(d.owner,d,'return-to-ai',{expectedRevision:1});
     let result=await back();assert.equal(result.status,409);assert.equal((await result.json()).code,'AI_DISABLED');
@@ -258,10 +259,8 @@ test('Conversation management against disposable PostgreSQL and restricted API r
     available=false;result=await back();assert.equal(result.status,503);assert.equal((await result.json()).code,'AI_UNAVAILABLE');available=true;
     await admin.customer.update({where:{id:d.customer.id},data:{isBlocked:true}});result=await back();assert.equal((await result.json()).code,'CUSTOMER_BLOCKED');await admin.customer.update({where:{id:d.customer.id},data:{isBlocked:false}});
     const ticket=await admin.handoverTicket.create({data:{merchantId:d.merchant.id,customerId:d.customer.id,conversationId:d.room.id,reason:'requires human'}});
-    result=await back();assert.equal((await result.json()).code,'UNRESOLVED_ISSUE');assert.equal((await admin.handoverTicket.findUniqueOrThrow({where:{id:ticket.id}})).status,'OPEN');
-    await management.takeover(d.owner.user.id,d.merchant.id,d.room.id,1,ticket.id);await management.resolve(d.owner.user.id,d.merchant.id,d.room.id,ticket.id);
-    assert.equal((await admin.conversation.findUniqueOrThrow({where:{id:d.room.id}})).status,'RESOLVED');
-    await management.returnToAi(d.owner.user.id,d.merchant.id,d.room.id,2);assert.equal((await admin.handoverTicket.findUniqueOrThrow({where:{id:ticket.id}})).status,'RESOLVED');
+    result=await back();assert.equal(result.status,201);assert.equal((await admin.handoverTicket.findUniqueOrThrow({where:{id:ticket.id}})).status,'OPEN');
+    assert.equal((await admin.conversation.findUniqueOrThrow({where:{id:d.room.id}})).status,'AI_ACTIVE');
   });
   await t.test('reserved human send stays suppressed through return and another takeover',async()=>{
     const d=await fixture('F',false);await admin.aiSetting.create({data:{merchantId:d.merchant.id,botName:'Test AI',language:'th',aiEnabled:true,aiActivatedAt:new Date()}});await management.takeover(d.staff.user.id,d.merchant.id,d.room.id,0);
@@ -271,13 +270,15 @@ test('Conversation management against disposable PostgreSQL and restricted API r
     await management.returnToAi(d.staff.user.id,d.merchant.id,d.room.id,1);await management.takeover(d.staff.user.id,d.merchant.id,d.room.id,2);release();
     assert.equal((await pending).deliveryStatus,'suppressed');assert.equal(calls.length,before);assert.equal((await admin.message.findUniqueOrThrow({where:{id}})).metadata.line.delivery,'suppressed');
   });
-  await t.test('two Staff claims have one winner; another Staff cannot return or send',async()=>{
+  await t.test('two Staff claims have one winner; unassigned Staff may return but cannot send',async()=>{
     const d=await fixture('TwoStaff',false),second=await actor(d.merchant.id,staffRole,'Second Staff');
+    await admin.aiSetting.create({data:{merchantId:d.merchant.id,botName:'Test AI',language:'th',aiEnabled:true,aiActivatedAt:new Date()}});
     const outcomes=await Promise.all([d.staff,second].map(async who=>({who,response:await change(who,d,'takeover',{expectedRevision:0})})));
     assert.deepEqual(outcomes.map(x=>x.response.status).sort(),[201,409]);const loser=outcomes.find(x=>x.response.status===409).who;
-    assert.equal((await change(loser,d,'return-to-ai',{expectedRevision:1})).status,403);
     assert.equal((await change(loser,d,'send',{content:'not assigned',requestId:randomUUID()})).status,403);
-    assert.equal(await admin.message.count({where:{conversationId:d.room.id,senderType:'SYSTEM'}}),1);
+    assert.equal((await management.detail(loser.user.id,d.merchant.id,d.room.id)).permissions.canReturnToAi,true);
+    assert.equal((await change(loser,d,'return-to-ai',{expectedRevision:1})).status,201);
+    assert.equal(await admin.message.count({where:{conversationId:d.room.id,senderType:'SYSTEM'}}),2);
   });
   await t.test('return waits for an already dispatched provider send and reconciles its actual result',async()=>{
     const d=await fixture('Dispatch',false);await admin.aiSetting.create({data:{merchantId:d.merchant.id,botName:'Test AI',language:'th',aiEnabled:true,aiActivatedAt:new Date()}});await management.takeover(d.staff.user.id,d.merchant.id,d.room.id,0);
@@ -312,5 +313,86 @@ test('Conversation management against disposable PostgreSQL and restricted API r
     const event={type:'message',mode:'active',timestamp:Date.now(),source:{type:'user',userId:d.customer.externalUserId},replyToken:'synthetic',webhookEventId:randomUUID(),message:{type:'text',id:randomUUID(),text:'What about the selected item?'}};
     const raw=Buffer.from(JSON.stringify({destination:d.channel.lineBotUserId,events:[event]}));await webhooks.receive(d.channel.id,createHmac('sha256',d.secret).update(raw).digest('base64'),raw);
     assert.equal(generations,1);assert.equal(deliveries,1);assert.equal((await admin.conversation.findUniqueOrThrow({where:{id:d.room.id}})).status,'AI_ACTIVE');
+  });
+  await t.test('Owner, assigned Staff and unassigned Staff can return with every unresolved ticket state intact',async()=>{
+    for(const role of ['owner','staff','unassigned-staff']){
+      const d=await fixture('Return-'+role),who=role==='owner'?d.owner:d.staff;
+      await admin.aiSetting.create({data:{merchantId:d.merchant.id,botName:'Test AI',language:'th',aiEnabled:true,aiActivatedAt:new Date()}});
+      const handler=role==='unassigned-staff'?d.owner:who;
+      await management.takeover(handler.user.id,d.merchant.id,d.room.id,0,d.ticket.id);
+      const previous=await admin.conversation.create({data:{merchantId:d.merchant.id,customerId:d.customer.id,channelId:d.channel.id,mainConversationId:d.room.id,status:'CLOSED'}});
+      for(const status of ['OPEN','ASSIGNED'])await admin.handoverTicket.create({data:{merchantId:d.merchant.id,customerId:d.customer.id,conversationId:previous.id,reason:'Independent '+status,status}});
+      const tickets=()=>admin.handoverTicket.findMany({where:{merchantId:d.merchant.id},orderBy:{id:'asc'}});
+      const before=await tickets(),assignments=await admin.handoverAssignment.findMany({where:{merchantId:d.merchant.id}});
+      const history=await admin.message.findMany({where:{merchantId:d.merchant.id},orderBy:{id:'asc'}});
+      const detail=await management.detail(who.user.id,d.merchant.id,d.room.id);
+      assert.equal(detail.permissions.canReturnToAi,true);assert.equal(detail.unresolvedIssueCount,3);
+      assert.equal((await change(who,d,'return-to-ai',{expectedRevision:1})).status,201);
+      assert.deepEqual(await tickets(),before,'return must not mutate any ticket fields');
+      assert.deepEqual(await admin.handoverAssignment.findMany({where:{merchantId:d.merchant.id}}),assignments);
+      const room=await admin.conversation.findUniqueOrThrow({where:{id:d.room.id}});
+      assert.equal(room.status,'AI_ACTIVE');assert.equal(room.ownerType,'AI');assert.equal(room.assignedStaffId,null);assert.equal(room.controlRevision,2);
+      assert.deepEqual(await admin.message.findMany({where:{id:{in:history.map(x=>x.id)}},orderBy:{id:'asc'}}),history);
+      const returned=await management.detail(who.user.id,d.merchant.id,d.room.id,d.ticket.id);
+      assert.equal(returned.unresolvedIssueCount,3);assert.equal(returned.permissions.canReturnToAi,false);
+      assert.equal((await management.issues(who.user.id,d.merchant.id,'all',1,15)).total,3);
+      const beforeEvents=await admin.message.count({where:{conversationId:d.room.id}});
+      assert.equal((await change(who,d,'return-to-ai',{expectedRevision:2})).status,201,'already AI is a no-op');
+      assert.equal(await admin.message.count({where:{conversationId:d.room.id}}),beforeEvents);
+      // Resolving the actual issue later must neither revoke AI nor reassign the conversation.
+      assert.equal(returned.permissions.canResolveIssue,role!=='unassigned-staff');
+      await management.resolve(handler.user.id,d.merchant.id,d.room.id,d.ticket.id);
+      const resolvedRoom=await admin.conversation.findUniqueOrThrow({where:{id:d.room.id}});
+      assert.equal(resolvedRoom.status,'AI_ACTIVE');assert.equal(resolvedRoom.controlRevision,2);
+      assert.equal((await admin.handoverTicket.findUniqueOrThrow({where:{id:d.ticket.id}})).status,'RESOLVED');
+    }
+  });
+  await t.test('pending handover and legacy resolved/closed rooms may return without resolving their issue',async()=>{
+    for(const status of ['HANDOVER_REQUESTED','RESOLVED','CLOSED']){
+      const d=await fixture('Return-'+status);
+      await admin.aiSetting.create({data:{merchantId:d.merchant.id,botName:'Test AI',language:'th',aiEnabled:true,aiActivatedAt:new Date()}});
+      await admin.conversation.update({where:{id:d.room.id},data:{status}});
+      assert.equal((await management.detail(d.staff.user.id,d.merchant.id,d.room.id)).permissions.canReturnToAi,true);
+      assert.equal((await change(d.staff,d,'return-to-ai',{expectedRevision:0})).status,201);
+      assert.equal((await admin.handoverTicket.findUniqueOrThrow({where:{id:d.ticket.id}})).status,'OPEN');
+    }
+  });
+  await t.test('return requires chat.manage even when Staff was assigned and retains tenant/session fences',async()=>{
+    const d=await fixture('Denied');await management.takeover(d.staff.user.id,d.merchant.id,d.room.id,0,d.ticket.id);
+    await admin.merchant.update({where:{id:d.merchant.id},data:{staffPermissions:{'chat.manage':false}}});
+    assert.equal((await change(d.staff,d,'return-to-ai',{expectedRevision:1})).status,403);
+    assert.equal((await request(d.staff,d,d.room.id)).status,403);
+    assert.equal((await change(null,d,'return-to-ai',{expectedRevision:1})).status,401);
+    assert.equal((await change(a.owner,d,'return-to-ai',{expectedRevision:1})).status,404);
+    assert.equal((await request(d.owner,d,`${b.room.id}/return-to-ai`,{expectedRevision:1})).status,404,'same membership cannot target a foreign room');
+    assert.equal((await admin.conversation.findUniqueOrThrow({where:{id:d.room.id}})).status,'HUMAN_ACTIVE');
+    assert.equal((await admin.handoverTicket.findUniqueOrThrow({where:{id:d.ticket.id}})).status,'IN_PROGRESS');
+  });
+  await t.test('old unresolved issue and replayed human event do not loop; only a fresh customer event invokes AI with history',async()=>{
+    const d=await fixture('No-loop');process.env.AI_RUNTIME_ENABLED='true';
+    await admin.aiSetting.create({data:{merchantId:d.merchant.id,botName:'Test AI',language:'th',aiEnabled:true,aiActivatedAt:new Date()}});
+    await management.takeover(d.owner.user.id,d.merchant.id,d.room.id,0,d.ticket.id);
+    await management.send(d.owner.user.id,d.merchant.id,d.room.id,'The selected item is black size L',randomUUID());
+    const authority=new LocalAiAuthorityService(db,new MerchantAiSettingsService(db,{}));let generations=0,deliveries=0;
+    const ai={chat:async job=>{
+      generations++;const issued=await authority.issue(job,new Date(Date.now()+30000));
+      assert.ok(issued.request.ai_context.conversation_history.some(x=>x.sender_type==='human_agent'&&x.content.includes('black size L')));
+      return{request_id:job.eventId,execution_id:issued.request.execution.id,decision:'clarify',route:'clarify',reason_code:'AMBIGUOUS_QUESTION',knowledge_version:null,reply:{text:'Which detail of the selected item would you like?',confidence:0},evidence:[],generation:{provider:'ollama',model:'qwen3.5:9b'}};
+    }};
+    const webhooks=new LineWebhooksService(db,runtime,ai,{reply:async()=>{deliveries++;return{outcome:'delivered',statusCode:200};}},authority);
+    const event=()=>({type:'message',mode:'active',timestamp:Date.now(),source:{type:'user',userId:d.customer.externalUserId},replyToken:'synthetic',webhookEventId:randomUUID(),message:{type:'text',id:randomUUID(),text:'What about the selected item?'}});
+    const send=input=>{const raw=Buffer.from(JSON.stringify({destination:d.channel.lineBotUserId,events:[input]}));return webhooks.receive(d.channel.id,createHmac('sha256',d.secret).update(raw).digest('base64'),raw);};
+    const old=event();await send(old);assert.equal(generations,0);
+    const ticketBefore=await admin.handoverTicket.findUniqueOrThrow({where:{id:d.ticket.id}});
+    assert.equal((await change(d.staff,d,'return-to-ai',{expectedRevision:1})).status,201);
+    await send(old);
+    await management.detail(d.staff.user.id,d.merchant.id,d.room.id);await management.issues(d.staff.user.id,d.merchant.id,'all',1,15);
+    assert.equal(generations,0);assert.equal(deliveries,0,'return, reads and old event replay are silent');
+    const fresh=event();await send(fresh);await send(fresh);
+    assert.equal(generations,1);assert.equal(deliveries,1);
+    assert.equal((await admin.conversation.findUniqueOrThrow({where:{id:d.room.id}})).status,'AI_ACTIVE');
+    assert.deepEqual(await admin.handoverTicket.findUniqueOrThrow({where:{id:d.ticket.id}}),ticketBefore);
+    assert.equal(await admin.handoverTicket.count({where:{merchantId:d.merchant.id}}),1);
+    assert.equal(await admin.message.count({where:{conversationId:d.room.id,senderType:'AI'}}),1);
   });
 });

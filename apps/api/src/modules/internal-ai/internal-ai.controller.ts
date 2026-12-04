@@ -10,6 +10,7 @@ import {
 import { LocalAiAuthorityService } from "../ai-integration/local-ai-authority.service";
 import { LocalKnowledgeService } from "./local-knowledge.service";
 import { ReadonlyQueryService } from "./readonly-query.service";
+import { withAiTrace } from "@chatto/shared/ai-trace";
 
 @Controller("internal/ai/local")
 export class InternalAiController {
@@ -61,6 +62,8 @@ export class InternalAiController {
   @Header("Cache-Control", "private, no-store")
   async query(@Headers() headers: IncomingHttpHeaders, @Body() body: unknown) {
     const execution = await this.authority.require(headers, "knowledge.query");
+    return withAiTrace({ traceId: String(headers["x-request-id"]), merchantId: execution.merchantId,
+      executionId: String(headers["x-ai-execution-id"]) }, "api", async () => {
     const request = LocalQaQueryRequestSchema.safeParse(body);
     if (!request.success) throw new BadRequestException("INVALID_REQUEST");
     const result = LocalQaQuerySchema.safeParse(await this.queries.query(execution, request.data.version, request.data.sql));
@@ -68,5 +71,6 @@ export class InternalAiController {
     if ((await this.knowledge.version(execution)).version !== result.data.version) throw new ConflictException("STALE_KNOWLEDGE");
     await this.authority.require(headers, "knowledge.query");
     return result.data;
+    }, false);
   }
 }

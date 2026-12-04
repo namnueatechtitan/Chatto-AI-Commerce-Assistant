@@ -1,6 +1,6 @@
 # Bidirectional conversation control
 
-2 December 2026. This extends [Conversation Management](conversation-management.md) and supersedes its waiting-only takeover/manual-return limitation. Existing local-only AI, evidence/RAG rules, model configuration and issue records remain authoritative.
+Updated 4 December 2026. This extends [Conversation Management](conversation-management.md) and supersedes its waiting-only takeover/manual-return limitation. Existing local-only AI, evidence/RAG rules, model configuration and issue records remain authoritative.
 
 ## State and authorization
 
@@ -10,21 +10,21 @@ Existing enums are reused. `HANDOVER_REQUESTED` is the task's conceptual WAITING
 | --- | --- | --- |
 | AI_ACTIVE | authorized manual takeover | HUMAN_ACTIVE, assignee=current membership, HUMAN owner |
 | HANDOVER_REQUESTED | accept escalation | HUMAN_ACTIVE, existing selected/open cases IN_PROGRESS |
-| HUMAN_ACTIVE | confirmed return | AI_ACTIVE, assignee cleared, AI owner |
-| RESOLVED with HUMAN owner | explicit confirmed return | AI_ACTIVE only after all active cases finish |
+| HUMAN_ACTIVE / HANDOVER_REQUESTED / legacy RESOLVED or CLOSED | confirmed return by Owner or Staff with chat.manage | AI_ACTIVE, conversation assignee cleared, AI owner; tickets unchanged |
+| AI_ACTIVE | return with current revision | idempotent no-op |
 | AI_ACTIVE | existing automatic escalation | HANDOVER_REQUESTED, existing ticket creation |
 
-Manual takeover does not require or create a ticket. Resolving a case remains separate from returning control; it never immediately enables AI. Existing resolved/closed reopening on a subsequent inbound message remains unchanged.
+Manual takeover does not require or create a ticket. Resolving a case changes only that ticket and leaves conversation handling status/revision/owner unchanged. Owner or the authorized ticket assignee can resolve an IN_PROGRESS ticket even while AI handles new messages. Existing legacy resolved/closed reopening on a subsequent inbound message remains unchanged.
 
-Writes require authenticated active user, active same-store membership, active Owner/Staff role and ACTIVE/TRIAL merchant. Existing assignment rules remain: Staff can claim an available AI/waiting room and cannot steal another agent's active room; Owner can assign through the existing assignment action. Human sending remains assignee-only. Return is allowed to the assigned member or an authorized Owner. A conflicting claim fails; winner retries create no duplicate transition.
+Writes require authenticated active user, active same-store membership, active Owner/Staff role and ACTIVE/TRIAL merchant. Staff additionally require the existing effective chat.manage permission. Existing takeover/assignment rules remain: Staff can claim an available AI/waiting room and cannot steal another agent's active room; Owner can assign through the existing assignment action. Human sending remains conversation-assignee-only. Return is allowed to any authorized Owner or Staff, independent of assignment or unresolved tickets. A conflicting claim fails; winner retries create no duplicate transition.
 
 ## API and revision
 
 Existing `POST /conversations/management/:id/takeover` accepts `{expectedRevision,issueId?}` and now supports AI_ACTIVE. New `POST /conversations/management/:id/return-to-ai` accepts `{expectedRevision}`. Both require the existing web Origin/session cookie checks and merchant query scope. Detail and issue rows expose `controlRevision`; detail permissions include `canReturnToAi`.
 
-Additive migration `20261202000400_conversation_control` adds one nonnegative integer `conversations.control_revision`, default 0. It increments on ownership changes, assignment, final resolution, automatic escalation and lifecycle reopening. It does not replace existing AI execution row versions, channel credential revisions or activation epochs. Expected revision prevents a delayed UI request from applying to a later ownership cycle. Exact immediately completed retries are idempotent; later-cycle stale requests fail 409. Old clients must refresh to use the revision-aware transition contract.
+Existing migration `20261202000400_conversation_control` adds one nonnegative integer `conversations.control_revision`, default 0. It increments on ownership changes, assignment, automatic escalation and lifecycle reopening, but no longer on ticket resolution. It does not replace existing AI execution row versions, channel credential revisions or activation epochs. Expected revision prevents a delayed UI request from applying to a later ownership cycle. Exact immediately completed retries are idempotent; later-cycle stale requests fail 409. No schema migration is needed for the 4 December workflow change.
 
-Return fails closed for a blocked customer, any OPEN/ASSIGNED/IN_PROGRESS case in the canonical room/history, disabled merchant AI, incomplete existing activation readiness, a different/unready LINE channel, runtime/reply flags disabled or failed authenticated AI readiness. Cases are never silently resolved/closed to permit return. The active settings row is held for share while changing control. There is no replay, new generation or provider send on return; only the next eligible signed inbound can start AI.
+Return fails closed for a blocked customer, disabled merchant AI, incomplete existing activation readiness, a different/unready LINE channel, runtime/reply flags disabled or failed authenticated AI readiness. OPEN/ASSIGNED/IN_PROGRESS tickets never block return. Their status, assignee, timestamps, messages and assignment audits are preserved, including historical threads. The active settings row is held for share while changing control. There is no replay, new generation or provider send on return; only the next eligible signed inbound can start AI. Unresolved tickets do not automatically request escalation; the existing authority requires a new accepted handover decision for a new inbound message. Event/message deduplication and control-change fences prevent old jobs or webhook retries from causing a loop.
 
 `AiAvailabilityService` calls existing authenticated local `/readiness` with a bounded 2.5-second timeout, fixed allowed local hosts, no redirects, no-store and bounded 4 KiB response. Existing readiness verifies required model tags without generation. Safe finite error codes map to Thai explanations; raw exceptions/provider bodies never reach users.
 
@@ -54,8 +54,8 @@ Real SYSTEM_EVENT messages persist manual/accepted takeover and return. Control 
 
 ## Shared UI
 
-`ConversationControl` is used by All Chat and Dashboard mini-chat. Backend permissions determine buttons; the composer changes only after authoritative queries refresh. Return uses a native modal dialog with the requested title/description, cancel/confirm, focus behavior and loading state. Opening it captures the expected revision so a concurrent assignment cannot silently confirm against a newer state.
+`ConversationControl` is used by All Chat and Dashboard mini-chat. Backend permissions determine buttons; the composer changes only after authoritative queries refresh. Return uses a native modal dialog with the requested title/description, cancel/confirm, focus behavior and loading state. Per the subsequent 4 December UI request, the unresolved-issue warning is hidden; unresolvedIssueCount and all ticket handling remain available in the API, and open issues still do not block confirmation. Opening the modal captures the expected revision so a concurrent assignment cannot silently confirm against a newer state.
 
 The existing five-second scoped polling and mutation invalidation refresh full chat, mini-chat, lists, issue views, counts and readiness. Issue rows pass their revision when accepting a case. No separate frontend ownership store is introduced. Cross-store/session changes retain existing cache isolation and hide old data.
 
-See [implementation report and verification](../validation/bidirectional-handover.md).
+See the [original implementation report](../validation/bidirectional-handover.md) and [4 December return-workflow verification](../validation/human-to-ai-return-20261204.md).
